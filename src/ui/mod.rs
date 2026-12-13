@@ -270,6 +270,9 @@ impl RootView {
             detail_visible: true,
             toast: None,
         };
+        if start_scope == Scope::OpenWith {
+            view.variant = Some(".txt".to_string());
+        }
         if let Some(ext) = std::env::var("CM_DEBUG_EXT").ok() {
             if view.variants.iter().any(|variant| variant.ext == ext) {
                 view.variant = Some(ext);
@@ -305,7 +308,16 @@ impl RootView {
                         .as_deref()
                         .is_some_and(|ext| self.variants.iter().any(|v| v.ext == ext));
                     if !keep {
-                        self.variant = None;
+                        // 打开方式没有「全部」视图，进入时直接选一个可用格式。
+                        self.variant = if scope == Scope::OpenWith {
+                            self.variants
+                                .iter()
+                                .find(|variant| variant.ext == ".txt")
+                                .or_else(|| self.variants.first())
+                                .map(|variant| variant.ext.clone())
+                        } else {
+                            None
+                        };
                     }
                 }
                 self.reload(cx);
@@ -1584,7 +1596,10 @@ impl RootView {
 
     fn empty_state(&self) -> AnyElement {
         let note = self.scope.pending_note();
-        let title = if note.is_some() {
+        let needs_variant = self.scope.has_types() && self.variant.is_none();
+        let title = if needs_variant {
+            "请选择文件类型"
+        } else if note.is_some() {
             "本场景尚未接入数据"
         } else {
             "没有找到匹配的菜单项"
