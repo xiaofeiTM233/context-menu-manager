@@ -127,6 +127,11 @@ pub enum Layer {
     Global,
     Perceived(String),
     Format(String),
+    /// 自带标题与注册表提示的分组，用于打开方式这类不规则登记位置。
+    Section {
+        title: String,
+        hint: String,
+    },
 }
 
 impl Layer {
@@ -135,6 +140,7 @@ impl Layer {
             Layer::Global => "全局 (*)".to_string(),
             Layer::Perceived(p) => format!("感知类型 · {p}"),
             Layer::Format(p) => format!("该格式 · {p}"),
+            Layer::Section { title, .. } => title.clone(),
         }
     }
 
@@ -145,6 +151,7 @@ impl Layer {
                 format!("HKCU\\Software\\Classes\\SystemFileAssociations\\{p}\\shell")
             }
             Layer::Format(p) => format!("HKCU\\Software\\Classes\\{p}\\shell"),
+            Layer::Section { hint, .. } => hint.clone(),
         }
     }
 }

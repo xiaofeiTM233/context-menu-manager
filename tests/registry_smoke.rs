@@ -120,3 +120,99 @@ fn file_scope_with_format_skips_global_layer() {
         "选定格式后不应再出现全局 (*) 的菜单项"
     );
 }
+
+#[test]
+fn format_counts_match_scan_result() {
+    for ext in [".txt", ".pdf", ".zip", ".png"] {
+        let counted = registry::count_format(ext);
+        let scanned = registry::scan_scope(Scope::File, Some(ext)).len();
+        assert_eq!(counted, scanned, "{ext} 的计数应与扫描结果一致");
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_count_all_formats() {
+    let variants = registry::scan_variants();
+    let started = std::time::Instant::now();
+    let total: usize = variants
+        .iter()
+        .map(|variant| registry::count_format(&variant.ext))
+        .sum();
+    println!(
+        "{} 种格式，合计 {} 项，耗时 {:?}",
+        variants.len(),
+        total,
+        started.elapsed()
+    );
+}
+
+#[test]
+fn open_with_entries_carry_their_own_scope() {
+    let items = registry::scan_openwith(".txt");
+    for item in &items {
+        assert_eq!(item.scope, Scope::OpenWith);
+        assert!(matches!(
+            item.layer,
+            context_menu_manager::model::Layer::Section { .. }
+        ));
+        assert!(item.command.is_some(), "候补程序应当带启动命令或 exe 名");
+    }
+    let all = registry::scan_scope(Scope::OpenWith, Some(".txt"));
+    assert!(all.len() >= items.len());
+}
+
+#[test]
+fn open_with_toggle_removes_and_restores_with_backup() {
+    const EXT: &str = ".pismoke";
+    const LIST: &str =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pismoke\\OpenWithList";
+
+    let explorer = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(&format!(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{EXT}"
+        ))
+        .expect("创建测试扩展名失败")
+        .0;
+    explorer.delete_subkey_all("OpenWithList").ok();
+    let list = explorer
+        .create_subkey("OpenWithList")
+        .expect("创建 OpenWithList 失败")
+        .0;
+    list.set_value("a", &"notepad.exe").unwrap();
+
+    let entry = registry::scan_openwith(EXT)
+        .into_iter()
+        .find(|item| item.enabled)
+        .expect("应当扫描到刚写入的候补程序");
+    assert_eq!(entry.command.as_deref(), Some("notepad.exe"));
+
+    registry::set_enabled(&entry, false).expect("隐藏失败");
+    assert!(
+        list.get_value::<String, _>("a").is_err(),
+        "隐藏后注册表值应被移除"
+    );
+    let hidden = registry::scan_openwith(EXT)
+        .into_iter()
+        .find(|item| !item.enabled)
+        .expect("隐藏项仍应出现在列表中");
+    assert_eq!(hidden.id, entry.id);
+
+    registry::set_enabled(&hidden, true).expect("恢复失败");
+    assert_eq!(
+        list.get_value::<String, _>("a").unwrap(),
+        "notepad.exe",
+        "恢复后值应当回来"
+    );
+    let restored = registry::scan_openwith(EXT);
+    assert!(
+        restored.iter().all(|item| item.enabled),
+        "恢复后不应残留隐藏项"
+    );
+
+    let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pismoke",
+    );
+    let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all("Software\\ContextMenuManager");
+    let _ = LIST;
+}

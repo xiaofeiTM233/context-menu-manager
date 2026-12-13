@@ -453,9 +453,14 @@ pub fn scan_scope(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
                 ));
             }
         }
+        Scope::OpenWith => {
+            if let Some(ext) = ext {
+                items.extend(scan_openwith(ext));
+            }
+        }
         Scope::SendTo => items.extend(scan_shortcut_dir(sendto_dir(), scope)),
         Scope::WinX => items.extend(scan_winx()),
-        Scope::New | Scope::OpenWith | Scope::Win11 | Scope::Custom => {}
+        Scope::New | Scope::Win11 | Scope::Custom => {}
     }
 
     items
@@ -565,6 +570,224 @@ fn scan_winx() -> Vec<MenuEntry> {
     items
 }
 
+fn count_subkeys(machine: bool, path: &str) -> usize {
+    open_read(machine, path)
+        .map(|key| key.enum_keys().flatten().count())
+        .unwrap_or(0)
+}
+
+/// 某个格式下的菜单项数量，与选定该格式后的列表条数一致。
+pub fn count_format(ext: &str) -> usize {
+    let progid = progid_of(ext);
+    let perceived = perceived_of(ext);
+    let mut total = 0;
+    for machine in [false, true] {
+        if !progid.is_empty() {
+            let base = format!("{CLASSES}\\{progid}");
+            total += count_subkeys(machine, &format!("{base}\\shell"));
+            total += count_subkeys(machine, &format!("{base}\\shellex\\ContextMenuHandlers"));
+        }
+        if !perceived.is_empty() {
+            let base = format!("{CLASSES}\\{SYSTEM_FILE_ASSOC}\\{perceived}");
+            total += count_subkeys(machine, &format!("{base}\\shell"));
+            total += count_subkeys(machine, &format!("{base}\\shellex\\ContextMenuHandlers"));
+        }
+    }
+    total
+}
+
+/// 读取某个扩展名登记的「打开方式」候补程序与 ProgID 关联。
+pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
+    let ext_dotted = if ext.starts_with('.') {
+        ext.to_string()
+    } else {
+        format!(".{ext}")
+    };
+    let readme = open_with_list_path(&ext_dotted);
+    let list_path = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext_dotted}\\OpenWithList"
+    );
+    let layer = Layer::Section {
+        title: format!("候补程序 · {ext_dotted}"),
+        hint: format!("HKCU\\{list_path}"),
+    };
+
+    let mut items = Vec::new();
+    let mut seen = Vec::new();
+
+    for (index, (value_name, exe)) in readme.iter().enumerate() {
+        if seen.iter().any(|name| name == exe) {
+            continue;
+        }
+        seen.push(exe.clone());
+        items.push(openwith_entry(&ext_dotted, exe, &value_name, index, &layer));
+    }
+
+    for (id, name, path, value, data) in hidden_open_with_entries(&list_path) {
+        items.push(MenuEntry {
+            id,
+            scope: Scope::OpenWith,
+            layer: layer.clone(),
+            name,
+            kind: Source::User,
+            enabled: false,
+            locked: false,
+            command: Some(data),
+            location: Location::Registry {
+                machine: false,
+                path: path.clone(),
+            },
+            raw_verb: Some(value),
+            extended: false,
+            submenu: false,
+            note: Some("已被本程序隐藏，勾选即可恢复".to_string()),
+        });
+    }
+
+    for progid in open_with_progids(&ext_dotted) {
+        if seen.iter().any(|name| name == &progid) {
+            continue;
+        }
+        seen.push(progid.clone());
+        let command = progid_command(&progid);
+        items.push(MenuEntry {
+            id: format!("OpenWith::ProgID::{ext_dotted}::{progid}"),
+            scope: Scope::OpenWith,
+            layer: Layer::Section {
+                title: format!("ProgID 关联 · {ext_dotted}"),
+                hint: format!("HKCU\\{CLASSES}\\{ext_dotted}\\OpenWithProgids"),
+            },
+            name: progid.clone(),
+            kind: Source::ThirdParty,
+            enabled: true,
+            locked: false,
+            command,
+            location: Location::Registry {
+                machine: false,
+                path: format!("{CLASSES}\\{ext_dotted}\\OpenWithProgids"),
+            },
+            raw_verb: Some(progid),
+            extended: false,
+            submenu: false,
+            note: Some("移除会先写入备份，勾选可恢复".to_string()),
+        });
+    }
+
+    items
+}
+
+fn open_with_list_path(ext_dotted: &str) -> Vec<(String, String)> {
+    let path = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext_dotted}\\OpenWithList"
+    );
+    let Some(key) = open_read(false, &path) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for name in key.enum_values().flatten().map(|(name, _)| name) {
+        if name.eq_ignore_ascii_case("MRUList") {
+            continue;
+        }
+        if let Some(value) = read_string(&key, &name) {
+            entries.push((name, value));
+        }
+    }
+    entries
+}
+
+fn hidden_open_with_entries(list_path: &str) -> Vec<(String, String, String, String, String)> {
+    let Some(root) = open_read(false, BACKUP_ROOT) else {
+        return Vec::new();
+    };
+    let mut hidden = Vec::new();
+    for name in root.enum_keys().flatten() {
+        let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ) else {
+            continue;
+        };
+        let Some(path) = read_string(&key, "path") else {
+            continue;
+        };
+        if path != list_path {
+            continue;
+        }
+        let id = read_string(&key, "id").unwrap_or_default();
+        let display = read_string(&key, "name").unwrap_or_default();
+        let value = read_string(&key, "value").unwrap_or_default();
+        let data = read_string(&key, "data").unwrap_or_default();
+        if id.is_empty() || value.is_empty() {
+            continue;
+        }
+        hidden.push((id, display, path, value, data));
+    }
+    hidden
+}
+
+fn open_with_progids(ext_dotted: &str) -> Vec<String> {
+    let mut progids = Vec::new();
+    for machine in [false, true] {
+        let path = format!("{CLASSES}\\{ext_dotted}\\OpenWithProgids");
+        if let Some(key) = open_read(machine, &path) {
+            for name in key.enum_values().flatten().map(|(name, _)| name) {
+                if !name.is_empty() && !progids.iter().any(|existing| existing == &name) {
+                    progids.push(name);
+                }
+            }
+        }
+    }
+    progids
+}
+
+fn progid_command(progid: &str) -> Option<String> {
+    for machine in [false, true] {
+        let path = format!("{CLASSES}\\{progid}\\shell\\open\\command");
+        if let Some(key) = open_read(machine, &path) {
+            if let Some(command) = read_string(&key, "") {
+                return Some(command);
+            }
+        }
+    }
+    None
+}
+
+fn openwith_entry(
+    ext_dotted: &str,
+    exe: &str,
+    slot: &str,
+    index: usize,
+    layer: &Layer,
+) -> MenuEntry {
+    let path = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext_dotted}\\OpenWithList"
+    );
+    let stem = std::path::Path::new(exe)
+        .file_stem()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| exe.to_string());
+
+    MenuEntry {
+        id: format!("OpenWith::List::{ext_dotted}::{index}::{exe}"),
+        scope: Scope::OpenWith,
+        layer: layer.clone(),
+        name: stem,
+        kind: if exe.to_ascii_lowercase().contains("program files") {
+            Source::ThirdParty
+        } else {
+            Source::User
+        },
+        enabled: true,
+        locked: false,
+        command: Some(exe.to_string()),
+        location: Location::Registry {
+            machine: false,
+            path: path.clone(),
+        },
+        raw_verb: Some(slot.to_string()),
+        extended: false,
+        submenu: false,
+        note: Some("移除会先写入备份，勾选可恢复".to_string()),
+    }
+}
+
 /// 各场景的条目数，用于侧栏角标。
 pub fn count_scope(scope: Scope) -> usize {
     match scope {
@@ -575,8 +798,54 @@ pub fn count_scope(scope: Scope) -> usize {
     }
 }
 
+const BACKUP_ROOT: &str = "Software\\ContextMenuManager\\Backups";
+
+fn backup_key_name(id: &str) -> String {
+    id.chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect()
+}
+
+fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
+    let Location::Registry { path, .. } = &entry.location else {
+        anyhow::bail!("打开方式条目必须登记在注册表");
+    };
+    let value = entry.raw_verb.clone().context("打开方式条目缺少值名")?;
+    let backup_path = format!("{BACKUP_ROOT}\\{}", backup_key_name(&entry.id));
+
+    if enabled {
+        let backup = open_read(false, &backup_path).context("没有找到该条目的备份")?;
+        let target_path = read_string(&backup, "path").context("备份缺少登记位置")?;
+        let target_value = read_string(&backup, "value").context("备份缺少值名")?;
+        let data = read_string(&backup, "data").unwrap_or_default();
+        open_write(false, &target_path)?
+            .set_value(&target_value, &data)
+            .context("恢复候补程序失败")?;
+        let _ = hkcu().delete_subkey_all(backup_path);
+        return Ok(());
+    }
+
+    let target = open_write(false, path)?;
+    let data = read_string(&target, &value).unwrap_or_default();
+    target.delete_value(&value).context("移除候补程序失败")?;
+
+    let backup = hkcu()
+        .create_subkey(&backup_path)
+        .context("写入备份失败")?
+        .0;
+    backup.set_value("path", path)?;
+    backup.set_value("value", &value)?;
+    backup.set_value("data", &data)?;
+    backup.set_value("id", &entry.id)?;
+    backup.set_value("name", &entry.name)?;
+    Ok(())
+}
+
 /// 启用或禁用一条菜单项，只做可逆的登记改动。
 pub fn set_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
+    if entry.scope == Scope::OpenWith {
+        return set_open_with_enabled(entry, enabled);
+    }
     match &entry.location {
         Location::Registry { machine, path } => {
             let key = open_write(*machine, path)?;
