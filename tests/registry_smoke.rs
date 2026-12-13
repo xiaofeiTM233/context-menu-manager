@@ -103,3 +103,20 @@ fn variants_are_sorted_by_category() {
 fn test_key_constant_matches_creation_path() {
     assert_eq!(format!("{SHELL_KEY}\\{TEST_VERB}"), TEST_KEY);
 }
+
+#[test]
+fn file_scope_with_format_skips_global_layer() {
+    use context_menu_manager::model::Layer;
+
+    let all = registry::scan_scope(Scope::File, None);
+    assert!(
+        all.iter().all(|item| matches!(item.layer, Layer::Global)),
+        "所有文件视图只应包含全局层"
+    );
+
+    let txt = registry::scan_scope(Scope::File, Some(".txt"));
+    assert!(
+        txt.iter().all(|item| !matches!(item.layer, Layer::Global)),
+        "选定格式后不应再出现全局 (*) 的菜单项"
+    );
+}

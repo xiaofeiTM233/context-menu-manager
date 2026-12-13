@@ -288,12 +288,13 @@ impl RootView {
                 self.filter = Filter::All;
                 self.selected = None;
                 if scope.has_types() {
+                    // 进入场景默认停在「所有文件」，不替用户预选第一个格式。
                     let keep = self
                         .variant
                         .as_deref()
                         .is_some_and(|ext| self.variants.iter().any(|v| v.ext == ext));
                     if !keep {
-                        self.variant = self.variants.first().map(|v| v.ext.clone());
+                        self.variant = None;
                     }
                 }
                 self.reload(cx);
