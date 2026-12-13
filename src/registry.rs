@@ -363,28 +363,31 @@ pub fn scan_scope(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
 
     match scope {
         Scope::File => {
-            let global = Layer::Global;
-            let mut global_items = Vec::new();
-            global_items.extend(read_shell_key(
-                false,
-                &format!("{CLASSES}\\*\\shell"),
-                scope,
-                &global,
-            ));
-            global_items.extend(read_shell_key(
-                true,
-                &format!("{CLASSES}\\*\\shell"),
-                scope,
-                &global,
-            ));
-            global_items.extend(read_shellex(
-                false,
-                &format!("{CLASSES}\\*"),
-                scope,
-                &global,
-            ));
-            global_items.extend(read_shellex(true, &format!("{CLASSES}\\*"), scope, &global));
-            items.extend(global_items);
+            // 选定具体格式后只看该格式相关的层，不再混入全局 (*) 的菜单项。
+            if ext.is_none() {
+                let global = Layer::Global;
+                let mut global_items = Vec::new();
+                global_items.extend(read_shell_key(
+                    false,
+                    &format!("{CLASSES}\\*\\shell"),
+                    scope,
+                    &global,
+                ));
+                global_items.extend(read_shell_key(
+                    true,
+                    &format!("{CLASSES}\\*\\shell"),
+                    scope,
+                    &global,
+                ));
+                global_items.extend(read_shellex(
+                    false,
+                    &format!("{CLASSES}\\*"),
+                    scope,
+                    &global,
+                ));
+                global_items.extend(read_shellex(true, &format!("{CLASSES}\\*"), scope, &global));
+                items.extend(global_items);
+            }
 
             if let Some(ext) = ext {
                 let perceived = perceived_of(ext);
