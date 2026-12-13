@@ -620,7 +620,7 @@ impl Render for RootView {
                                 .bg(layer_strong())
                                 .text_size(px(10.5))
                                 .text_color(text_2())
-                                .child("gpui 实现"),
+                                .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                         ),
                 ),
             )
