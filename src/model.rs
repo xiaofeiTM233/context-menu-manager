@@ -188,6 +188,8 @@ pub struct MenuEntry {
     pub location: Location,
     #[allow(dead_code)]
     pub raw_verb: Option<String>,
+    /// 汇总视图里同一条目对应的其余登记位置（路径，值名），用于批量启停。
+    pub related: Vec<(String, String)>,
     pub extended: bool,
     pub submenu: bool,
     pub note: Option<String>,

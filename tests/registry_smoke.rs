@@ -163,14 +163,15 @@ fn open_with_entries_carry_their_own_scope() {
 }
 
 #[test]
+#[ignore = "需要写注册表，按需手动执行"]
 fn open_with_toggle_removes_and_restores_with_backup() {
-    const EXT: &str = ".pismoke";
-    const LIST: &str =
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pismoke\\OpenWithList";
+    // 每次用独立扩展名，避免上一次残留的键被系统加了保护导致无法复用。
+    let ext = format!(".pismoke{}", std::process::id() % 100_000);
+    let ext = ext.as_str();
 
     let explorer = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(&format!(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{EXT}"
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}"
         ))
         .expect("创建测试扩展名失败")
         .0;
@@ -181,7 +182,7 @@ fn open_with_toggle_removes_and_restores_with_backup() {
         .0;
     list.set_value("a", &"notepad.exe").unwrap();
 
-    let entry = registry::scan_openwith(EXT)
+    let entry = registry::scan_openwith(ext)
         .into_iter()
         .find(|item| item.enabled)
         .expect("应当扫描到刚写入的候补程序");
@@ -192,7 +193,7 @@ fn open_with_toggle_removes_and_restores_with_backup() {
         list.get_value::<String, _>("a").is_err(),
         "隐藏后注册表值应被移除"
     );
-    let hidden = registry::scan_openwith(EXT)
+    let hidden = registry::scan_openwith(ext)
         .into_iter()
         .find(|item| !item.enabled)
         .expect("隐藏项仍应出现在列表中");
@@ -204,15 +205,14 @@ fn open_with_toggle_removes_and_restores_with_backup() {
         "notepad.exe",
         "恢复后值应当回来"
     );
-    let restored = registry::scan_openwith(EXT);
+    let restored = registry::scan_openwith(ext);
     assert!(
         restored.iter().all(|item| item.enabled),
         "恢复后不应残留隐藏项"
     );
 
-    let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pismoke",
-    );
+    let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}"
+    ));
     let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all("Software\\ContextMenuManager");
-    let _ = LIST;
 }

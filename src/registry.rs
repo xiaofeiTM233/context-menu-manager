@@ -141,6 +141,7 @@ fn read_shell_key(machine: bool, shell_path: &str, scope: Scope, layer: &Layer) 
                 path: child_path,
             },
             raw_verb: Some(name.clone()),
+            related: Vec::new(),
             extended,
             submenu,
             note,
@@ -201,6 +202,7 @@ fn read_shellex(machine: bool, base_path: &str, scope: Scope, layer: &Layer) -> 
                 path: format!("{path}\\{name}"),
             },
             raw_verb: Some(name.clone()),
+            related: Vec::new(),
             extended: false,
             submenu: false,
             note: Some("COM 处理程序：改写需先备份注册表，本版本只读".to_string()),
@@ -502,6 +504,7 @@ fn scan_shortcut_dir(dir: Option<PathBuf>, scope: Scope) -> Vec<MenuEntry> {
             command: Some(path.display().to_string()),
             location: Location::File(path),
             raw_verb: None,
+            related: Vec::new(),
             extended: false,
             submenu: false,
             note: None,
@@ -560,6 +563,7 @@ fn scan_winx() -> Vec<MenuEntry> {
                 command: Some(path.display().to_string()),
                 location: Location::File(path),
                 raw_verb: None,
+                related: Vec::new(),
                 extended: false,
                 submenu: false,
                 note: None,
@@ -637,6 +641,7 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
                 path: path.clone(),
             },
             raw_verb: Some(value),
+            related: Vec::new(),
             extended: false,
             submenu: false,
             note: Some("已被本程序隐藏，勾选即可恢复".to_string()),
@@ -666,6 +671,7 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
                 path: format!("{CLASSES}\\{ext_dotted}\\OpenWithProgids"),
             },
             raw_verb: Some(progid),
+            related: Vec::new(),
             extended: false,
             submenu: false,
             note: Some("移除会先写入备份，勾选可恢复".to_string()),
@@ -677,13 +683,26 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
 
 /// 汇总所有扩展名的打开方式，按程序名去重。
 pub fn scan_openwith_all() -> Vec<MenuEntry> {
-    let mut merged: Vec<(String, MenuEntry, usize)> = Vec::new();
+    let mut merged: Vec<(String, MenuEntry, Vec<(String, String)>)> = Vec::new();
     for variant in scan_variants() {
         for entry in scan_openwith(&variant.ext) {
             let key = entry.name.to_lowercase();
+            let source = match (&entry.location, &entry.raw_verb) {
+                (Location::Registry { path, .. }, Some(value)) => {
+                    Some((path.clone(), value.clone()))
+                }
+                _ => None,
+            };
+            let Some(source) = source else {
+                continue;
+            };
             match merged.iter_mut().find(|(name, _, _)| *name == key) {
-                Some((_, _, formats)) => *formats += 1,
-                None => merged.push((key, entry, 1)),
+                Some((_, _, sources)) => {
+                    if !sources.contains(&source) {
+                        sources.push(source);
+                    }
+                }
+                None => merged.push((key, entry, vec![source])),
             }
         }
     }
@@ -694,17 +713,28 @@ pub fn scan_openwith_all() -> Vec<MenuEntry> {
             .to_string(),
     };
 
-    let mut items: Vec<MenuEntry> = merged
+    let mut pairs: Vec<(usize, MenuEntry)> = merged
         .into_iter()
-        .map(|(_, mut entry, formats)| {
-            entry.locked = true;
+        .map(|(_, mut entry, sources)| {
+            let formats = sources.len();
+            let mut sources = sources;
+            let rest: Vec<(String, String)> = sources.split_off(1);
+            if let Some((path, value)) = sources.first().cloned() {
+                entry.location = Location::Registry {
+                    machine: false,
+                    path,
+                };
+                entry.raw_verb = Some(value);
+            }
+            entry.related = rest;
+            entry.locked = false;
             entry.layer = layer.clone();
-            entry.note = Some(format!("登记在 {formats} 种格式下；启停请在具体格式中进行"));
-            entry
+            entry.note = Some(format!("登记在 {formats} 种格式下，取消会同时作用于全部"));
+            (formats, entry)
         })
         .collect();
-    items.sort_by(|left, right| right.note.cmp(&left.note).then(left.name.cmp(&right.name)));
-    items
+    pairs.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.name.cmp(&right.1.name)));
+    pairs.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn open_with_list_path(ext_dotted: &str) -> Vec<(String, String)> {
@@ -813,6 +843,7 @@ fn openwith_entry(
             path: path.clone(),
         },
         raw_verb: Some(slot.to_string()),
+        related: Vec::new(),
         extended: false,
         submenu: false,
         note: Some("移除会先写入备份，勾选可恢复".to_string()),
@@ -837,38 +868,71 @@ fn backup_key_name(id: &str) -> String {
         .collect()
 }
 
+fn backup_name(id: &str, index: usize) -> String {
+    let base = backup_key_name(id);
+    if index == 0 {
+        base
+    } else {
+        format!("{base}_{index}")
+    }
+}
+
+fn find_backup(path: &str, value: &str) -> Option<String> {
+    let root = open_read(false, BACKUP_ROOT)?;
+    for name in root.enum_keys().flatten() {
+        let key = root.open_subkey_with_flags(&name, KEY_READ).ok()?;
+        let stored_path = read_string(&key, "path")?;
+        let stored_value = read_string(&key, "value")?;
+        if stored_path == path && stored_value == value {
+            return Some(name);
+        }
+    }
+    None
+}
+
 fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
     let Location::Registry { path, .. } = &entry.location else {
         anyhow::bail!("打开方式条目必须登记在注册表");
     };
     let value = entry.raw_verb.clone().context("打开方式条目缺少值名")?;
-    let backup_path = format!("{BACKUP_ROOT}\\{}", backup_key_name(&entry.id));
+    let mut sources: Vec<(String, String)> = vec![(path.clone(), value)];
+    sources.extend(entry.related.iter().cloned());
 
     if enabled {
-        let backup = open_read(false, &backup_path).context("没有找到该条目的备份")?;
-        let target_path = read_string(&backup, "path").context("备份缺少登记位置")?;
-        let target_value = read_string(&backup, "value").context("备份缺少值名")?;
-        let data = read_string(&backup, "data").unwrap_or_default();
-        open_write(false, &target_path)?
-            .set_value(&target_value, &data)
-            .context("恢复候补程序失败")?;
-        let _ = hkcu().delete_subkey_all(backup_path);
+        for (source_path, source_value) in &sources {
+            let Some(name) = find_backup(source_path, source_value) else {
+                continue;
+            };
+            let backup_path = format!("{BACKUP_ROOT}\\{name}");
+            let backup = open_read(false, &backup_path).context("读取备份失败")?;
+            let data = read_string(&backup, "data").unwrap_or_default();
+            open_write(false, source_path)?
+                .set_value(source_value, &data)
+                .context("恢复候补程序失败")?;
+            let _ = hkcu().delete_subkey_all(backup_path);
+        }
         return Ok(());
     }
 
-    let target = open_write(false, path)?;
-    let data = read_string(&target, &value).unwrap_or_default();
-    target.delete_value(&value).context("移除候补程序失败")?;
-
-    let backup = hkcu()
-        .create_subkey(&backup_path)
-        .context("写入备份失败")?
-        .0;
-    backup.set_value("path", path)?;
-    backup.set_value("value", &value)?;
-    backup.set_value("data", &data)?;
-    backup.set_value("id", &entry.id)?;
-    backup.set_value("name", &entry.name)?;
+    for (index, (source_path, source_value)) in sources.iter().enumerate() {
+        let Ok(target) = open_write(false, source_path) else {
+            continue;
+        };
+        let data = read_string(&target, source_value).unwrap_or_default();
+        if target.delete_value(source_value).is_err() {
+            continue;
+        }
+        let backup_path = format!("{BACKUP_ROOT}\\{}", backup_name(&entry.id, index));
+        let backup = hkcu()
+            .create_subkey(&backup_path)
+            .context("写入备份失败")?
+            .0;
+        backup.set_value("path", source_path)?;
+        backup.set_value("value", source_value)?;
+        backup.set_value("data", &data)?;
+        backup.set_value("id", &entry.id)?;
+        backup.set_value("name", &entry.name)?;
+    }
     Ok(())
 }
 

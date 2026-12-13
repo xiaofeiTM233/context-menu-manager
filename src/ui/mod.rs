@@ -138,6 +138,13 @@ fn scope_icon(scope: Scope) -> IconName {
     }
 }
 
+struct PendingToggle {
+    id: String,
+    name: String,
+    enabled: bool,
+    count: usize,
+}
+
 #[derive(Clone)]
 enum Row {
     Header { layer: Layer, count: usize },
@@ -193,6 +200,7 @@ pub struct RootView {
     query: Entity<InputState>,
     picker_query: Entity<InputState>,
     picker_open: bool,
+    pending: Option<PendingToggle>,
     format_counts: HashMap<String, usize>,
     global_count: usize,
     app_icon: std::sync::Arc<Image>,
@@ -256,6 +264,7 @@ impl RootView {
             query,
             picker_query,
             picker_open: std::env::var_os("CM_DEBUG_PICKER").is_some(),
+            pending: None,
             format_counts,
             global_count,
             app_icon: std::sync::Arc::new(Image::from_bytes(
@@ -322,10 +331,28 @@ impl RootView {
             return;
         };
         if item.locked {
-            self.toast = Some(format!("「{}」是受保护项，本版本不允许改写", item.name));
+            self.toast = Some(format!("「{}」是只读项", item.name));
             cx.notify();
             return;
         }
+        if !item.related.is_empty() {
+            self.pending = Some(PendingToggle {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                enabled: !item.enabled,
+                count: item.related.len() + 1,
+            });
+            cx.notify();
+            return;
+        }
+        self.perform_toggle(&item.id, cx);
+    }
+
+    fn perform_toggle(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(item) = self.items.iter().find(|item| item.id == id).cloned() else {
+            return;
+        };
+        self.pending = None;
         match registry::set_enabled(&item, !item.enabled) {
             Ok(()) => {
                 self.toast = Some(if item.enabled {
@@ -635,6 +662,80 @@ impl Render for RootView {
                     )),
             )
             .child(self.status_bar())
+            .when_some(
+                self.pending.as_ref().map(|pending| {
+                    (
+                        pending.id.clone(),
+                        pending.name.clone(),
+                        pending.enabled,
+                        pending.count,
+                    )
+                }),
+                |el, (id, name, enabled, count)| {
+                    el.child(
+                        div()
+                            .id("confirm-mask")
+                            .occlude()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgba(0x00000026))
+                            .child(
+                                div()
+                                    .w(px(380.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .p(px(18.))
+                                    .rounded(px(8.))
+                                    .bg(layer_strong())
+                                    .border_1()
+                                    .border_color(stroke())
+                                    .shadow_lg()
+                                    .child(
+                                        text("批量操作")
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        text(format!(
+                                            "将在 {count} 个扩展名下{}「{name}」，确定吗？",
+                                            if enabled { "启用" } else { "禁用" }
+                                        ))
+                                        .text_size(px(12.5))
+                                        .text_color(text_2()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .gap(px(8.))
+                                            .child(button(
+                                                "confirm-cancel",
+                                                "取消",
+                                                IconName::X,
+                                                ButtonKind::Subtle,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.pending = None;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .child(button(
+                                                "confirm-ok",
+                                                "确定",
+                                                IconName::Check,
+                                                ButtonKind::Accent,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.perform_toggle(&id, cx);
+                                                }),
+                                            )),
+                                    ),
+                            ),
+                    )
+                },
+            )
             .when_some(toast, |el, message| {
                 el.child(
                     div()
