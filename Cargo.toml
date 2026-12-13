@@ -1,0 +1,18 @@
+[package]
+name = "context-menu-manager"
+version = "0.1.0"
+edition = "2024"
+description = "Windows 右键菜单管理器"
+
+[dependencies]
+gpui-kit = "0.13.0"
+anyhow = "1"
+winreg = "0.56.0"
+dirs = "7.0.0"
+serde = { version = "1.0.230", features = ["derive"] }
+
+[profile.dev]
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 2
