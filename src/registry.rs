@@ -713,18 +713,28 @@ pub fn scan_openwith_all() -> Vec<MenuEntry> {
             .to_string(),
     };
 
+    let hidden = backup_sources();
     let mut pairs: Vec<(usize, MenuEntry)> = merged
         .into_iter()
         .map(|(_, mut entry, sources)| {
             let formats = sources.len();
             let mut sources = sources;
             let rest: Vec<(String, String)> = sources.split_off(1);
-            if let Some((path, value)) = sources.first().cloned() {
+            let primary = sources.first().cloned();
+            if let Some((path, value)) = primary.clone() {
                 entry.location = Location::Registry {
                     machine: false,
                     path,
                 };
                 entry.raw_verb = Some(value);
+            }
+            let disabled = primary
+                .iter()
+                .cloned()
+                .chain(rest.iter().cloned())
+                .any(|source| hidden.contains(&source));
+            if disabled {
+                entry.enabled = false;
             }
             entry.related = rest;
             entry.locked = false;
@@ -877,6 +887,24 @@ fn backup_name(id: &str, index: usize) -> String {
     }
 }
 
+fn backup_sources() -> std::collections::HashSet<(String, String)> {
+    let mut set = std::collections::HashSet::new();
+    let Some(root) = open_read(false, BACKUP_ROOT) else {
+        return set;
+    };
+    for name in root.enum_keys().flatten() {
+        let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ) else {
+            continue;
+        };
+        let (Some(path), Some(value)) = (read_string(&key, "path"), read_string(&key, "value"))
+        else {
+            continue;
+        };
+        set.insert((path, value));
+    }
+    set
+}
+
 fn find_backup(path: &str, value: &str) -> Option<String> {
     let root = open_read(false, BACKUP_ROOT)?;
     for name in root.enum_keys().flatten() {
@@ -914,6 +942,7 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
         return Ok(());
     }
 
+    let mut changed = 0usize;
     for (index, (source_path, source_value)) in sources.iter().enumerate() {
         let Ok(target) = open_write(false, source_path) else {
             continue;
@@ -922,6 +951,7 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
         if target.delete_value(source_value).is_err() {
             continue;
         }
+        changed += 1;
         let backup_path = format!("{BACKUP_ROOT}\\{}", backup_name(&entry.id, index));
         let backup = hkcu()
             .create_subkey(&backup_path)
@@ -932,6 +962,10 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
         backup.set_value("data", &data)?;
         backup.set_value("id", &entry.id)?;
         backup.set_value("name", &entry.name)?;
+    }
+
+    if changed == 0 {
+        anyhow::bail!("没有可改写的登记位置，可能被系统保护");
     }
     Ok(())
 }
