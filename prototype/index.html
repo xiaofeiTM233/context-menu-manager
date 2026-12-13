@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>右键菜单管理器 · Fluent 原型</title>
+<link rel="stylesheet" href="styles/tokens.css" />
+<link rel="stylesheet" href="styles/app.css" />
+</head>
+<body>
+
+<div class="wallpaper" aria-hidden="true"><span class="wallpaper__bloom"></span></div>
+
+<div class="window" id="window">
+
+  <header class="titlebar">
+    <div class="titlebar__brand">
+      <span class="app-mark" aria-hidden="true">
+        <svg viewBox="0 0 20 20" fill="none">
+          <path d="M4.4 3.2 13 8l-3.7 1-1.5 3.7-3.4-9.5Z" fill="currentColor" />
+          <path d="M13.4 11.9h3.3M13.4 14.9h3.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </span>
+      <span class="titlebar__title">右键菜单管理器</span>
+      <span class="titlebar__tag">Fluent 原型</span>
+    </div>
+    <div class="titlebar__caption">
+      <button class="cap-btn" type="button" aria-label="最小化"><svg class="icon icon--14"><use href="#i-min" /></svg></button>
+      <button class="cap-btn" type="button" aria-label="最大化"><svg class="icon icon--14"><use href="#i-max" /></svg></button>
+      <button class="cap-btn cap-btn--close" type="button" aria-label="关闭"><svg class="icon icon--14"><use href="#i-close" /></svg></button>
+    </div>
+  </header>
+
+  <div class="shell">
+
+    <nav class="nav" aria-label="主导航">
+      <div class="nav__scroll">
+        <p class="nav__group">菜单场景</p>
+        <button class="nav-item" type="button" data-scope="file"><svg class="icon"><use href="#i-file" /></svg><span>文件</span><em data-count="file"></em></button>
+        <button class="nav-item" type="button" data-scope="folder"><svg class="icon"><use href="#i-folder" /></svg><span>文件夹</span><em data-count="folder"></em></button>
+        <button class="nav-item" type="button" data-scope="background"><svg class="icon"><use href="#i-folder-open" /></svg><span>目录背景</span><em data-count="background"></em></button>
+        <button class="nav-item" type="button" data-scope="desktop"><svg class="icon"><use href="#i-desktop" /></svg><span>桌面背景</span><em data-count="desktop"></em></button>
+        <button class="nav-item" type="button" data-scope="drive"><svg class="icon"><use href="#i-drive" /></svg><span>驱动器</span><em data-count="drive"></em></button>
+        <button class="nav-item" type="button" data-scope="new"><svg class="icon"><use href="#i-add" /></svg><span>新建</span><em data-count="new"></em></button>
+        <button class="nav-item" type="button" data-scope="sendto"><svg class="icon"><use href="#i-send" /></svg><span>发送到</span><em data-count="sendto"></em></button>
+        <button class="nav-item" type="button" data-scope="openwith"><svg class="icon"><use href="#i-openwith" /></svg><span>打开方式</span><em data-count="openwith"></em></button>
+        <button class="nav-item" type="button" data-scope="winx"><svg class="icon"><use href="#i-grid" /></svg><span>WinX 菜单</span><em data-count="winx"></em></button>
+        <button class="nav-item" type="button" data-scope="win11"><svg class="icon"><use href="#i-package" /></svg><span>Win11 新菜单</span><em data-count="win11"></em></button>
+        <button class="nav-item" type="button" data-scope="custom"><svg class="icon"><use href="#i-sparkle" /></svg><span>自定义项</span><em data-count="custom"></em></button>
+
+        <p class="nav__group">增强与保护</p>
+        <button class="nav-item" type="button" data-page="enhance"><svg class="icon"><use href="#i-sliders" /></svg><span>增强菜单</span></button>
+        <button class="nav-item" type="button" data-page="rules"><svg class="icon"><use href="#i-list" /></svg><span>其他规则</span></button>
+        <button class="nav-item" type="button" data-page="review"><svg class="icon"><use href="#i-shield" /></svg><span>待审核</span><em class="nav-item__badge" id="review-badge">3</em></button>
+      </div>
+      <div class="nav__footer">
+        <button class="nav-item" type="button" data-page="settings"><svg class="icon"><use href="#i-settings" /></svg><span>设置</span></button>
+        <button class="nav-item" type="button" data-page="about"><svg class="icon"><use href="#i-info" /></svg><span>关于</span></button>
+      </div>
+    </nav>
+
+    <main class="content" id="content">
+
+      <section class="page is-active" data-page="manager">
+        <div class="page__head">
+          <div class="page__heading">
+            <h1 class="page__title" id="scope-title">文件</h1>
+            <p class="page__sub" id="scope-sub">管理右键点击文件时出现的菜单项</p>
+          </div>
+          <div class="page__actions">
+            <label class="search">
+              <svg class="icon icon--16"><use href="#i-search" /></svg>
+              <input id="search-input" type="search" aria-label="搜索菜单项" placeholder="搜索名称、命令或注册表路径" autocomplete="off" spellcheck="false" />
+              <kbd>Ctrl K</kbd>
+            </label>
+            <button class="btn" type="button" id="btn-refresh"><svg class="icon icon--16"><use href="#i-refresh" /></svg>重新扫描</button>
+            <button class="btn btn--accent" type="button" id="btn-add"><svg class="icon icon--16"><use href="#i-add" /></svg>添加菜单项</button>
+            <button class="icon-btn" type="button" id="btn-details" title="显示或隐藏详情面板" aria-pressed="true"><svg class="icon"><use href="#i-panel" /></svg></button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="chips" id="filter-chips">
+            <button class="chip is-active" type="button" data-filter="all">全部</button>
+            <button class="chip" type="button" data-filter="enabled">已启用</button>
+            <button class="chip" type="button" data-filter="disabled">已禁用</button>
+            <button class="chip" type="button" data-filter="thirdparty">第三方</button>
+            <button class="chip" type="button" data-filter="system">系统</button>
+          </div>
+          <div class="toolbar__spacer"></div>
+          <span class="toolbar__hint" id="list-hint">共 0 项</span>
+          <button class="btn btn--subtle" type="button" id="btn-enable-all">全部启用</button>
+          <button class="btn btn--subtle" type="button" id="btn-disable-all">全部禁用</button>
+        </div>
+
+        <div class="type-bar" id="type-bar" hidden>
+          <span class="type-bar__label" id="type-label">文件类型</span>
+          <div class="type-picker">
+            <button class="type-trigger" id="type-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+              <span class="type-trigger__ext" id="type-trigger-ext">*</span>
+              <span class="type-trigger__label" id="type-trigger-label">所有文件</span>
+              <span class="type-trigger__meta" id="type-trigger-meta">0 项</span>
+              <svg class="icon icon--14"><use href="#i-chevron" /></svg>
+            </button>
+            <div class="type-flyout" id="type-flyout" hidden>
+              <label class="search type-flyout__search">
+                <svg class="icon icon--16"><use href="#i-search" /></svg>
+                <input id="type-search" type="search" placeholder="搜索扩展名、类型或 ProgID" autocomplete="off" aria-label="搜索文件格式" />
+              </label>
+              <div class="type-flyout__bar">
+                <div class="chips chips--sm" id="type-filter">
+                  <button class="chip is-active" type="button" data-type-filter="all">全部</button>
+                  <button class="chip" type="button" data-type-filter="featured">常用</button>
+                </div>
+                <span class="type-flyout__count" id="type-count">0 种格式</span>
+              </div>
+              <div class="type-flyout__list" id="type-list" role="listbox" aria-label="文件格式"></div>
+            </div>
+          </div>
+          <div class="type-quick" id="type-quick"></div>
+          <span class="type-bar__hint" id="type-hint"></span>
+        </div>
+
+        <div class="workspace">
+          <div class="list-card">
+            <div class="list-card__head">
+              <span class="list-card__head-check"></span>
+              <span>名称</span>
+              <span>来源</span>
+              <span>状态</span>
+            </div>
+            <ul class="list" id="item-list"></ul>
+            <div class="empty" id="empty-state" hidden>
+              <svg class="icon icon--32"><use href="#i-search" /></svg>
+              <p>没有找到匹配的菜单项</p>
+              <span>换个关键词，或清除当前筛选条件</span>
+              <button class="btn btn--subtle" type="button" id="btn-clear-filter">清除筛选</button>
+            </div>
+          </div>
+
+          <aside class="detail" id="detail" aria-label="菜单项详情"></aside>
+        </div>
+      </section>
+
+      <section class="page" data-page="review">
+        <div class="page__head">
+          <div class="page__heading">
+            <h1 class="page__title">待审核</h1>
+            <p class="page__sub">新检测到的第三方菜单项会被隔离在队列中，由你决定放行还是移除</p>
+          </div>
+          <div class="page__actions">
+            <button class="btn btn--subtle" type="button" data-review-all="keep">全部保持禁用</button>
+            <button class="btn btn--accent" type="button" data-review-all="allow">全部允许</button>
+          </div>
+        </div>
+
+        <div class="scroll-area">
+          <div class="infobar infobar--accent">
+            <svg class="icon"><use href="#i-shield" /></svg>
+            <div class="infobar__body">
+              <p class="infobar__title">先隔离，再审核</p>
+              <p class="infobar__text">后台服务发现新的常规菜单项后，会先安全禁用并核实，再放入此队列。离线新增只提示变化，不会直接改写注册表。</p>
+            </div>
+          </div>
+
+          <div class="review-grid" id="review-grid"></div>
+        </div>
+      </section>
+
+      <section class="page" data-page="enhance">
+        <div class="page__head">
+          <div class="page__heading">
+            <h1 class="page__title">增强菜单</h1>
+            <p class="page__sub">调整 Windows 11 右键菜单的展开方式与样式</p>
+          </div>
+          <div class="page__actions">
+            <span class="pill pill--muted" id="enhance-summary">已启用 0 / 0</span>
+          </div>
+        </div>
+
+        <div class="scroll-area">
+          <div class="infobar infobar--warn">
+            <svg class="icon"><use href="#i-info" /></svg>
+            <div class="infobar__body">
+              <p class="infobar__title">修改后需要重启资源管理器</p>
+              <p class="infobar__text">以下开关都会写入当前用户注册表，注销或重启 explorer.exe 后生效。</p>
+            </div>
+            <button class="btn btn--subtle" type="button" data-action="restart-explorer">重启资源管理器</button>
+          </div>
+          <div class="card-grid" id="enhance-grid"></div>
+        </div>
+      </section>
+
+      <section class="page" data-page="rules">
+        <div class="page__head">
+          <div class="page__heading">
+            <h1 class="page__title">其他规则</h1>
+            <p class="page__sub">针对子菜单顺序、滚动、图标等细节的细粒度开关</p>
+          </div>
+          <div class="page__actions">
+            <label class="search">
+              <svg class="icon icon--16"><use href="#i-search" /></svg>
+              <input id="rule-search" type="search" aria-label="搜索规则" placeholder="搜索规则" autocomplete="off" />
+            </label>
+          </div>
+        </div>
+        <div class="scroll-area">
+          <div class="list-card list-card--flush">
+            <ul class="list list--rules" id="rule-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="page" data-page="settings">
+        <div class="page__head">
+          <div class="page__heading">
+            <h1 class="page__title">设置</h1>
+            <p class="page__sub">外观、后台服务与注册表保护</p>
+          </div>
+        </div>
+
+        <div class="scroll-area scroll-area--settings">
+
+          <section class="settings-card">
+            <header class="settings-card__head">
+              <h2>外观</h2>
+              <p>主题、强调色与材质会立即应用到本界面</p>
+            </header>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">主题</p>
+                <p class="setting__desc">跟随系统时会读取 Windows 的应用主题</p>
+              </div>
+              <div class="theme-picker" id="theme-picker">
+                <button class="theme-option is-active" type="button" data-theme-set="light">
+                  <span class="theme-option__preview theme-option__preview--light"></span>
+                  <span>浅色</span>
+                </button>
+                <button class="theme-option" type="button" data-theme-set="dark">
+                  <span class="theme-option__preview theme-option__preview--dark"></span>
+                  <span>深色</span>
+                </button>
+                <button class="theme-option" type="button" data-theme-set="system">
+                  <span class="theme-option__preview theme-option__preview--system"></span>
+                  <span>跟随系统</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">强调色</p>
+                <p class="setting__desc">用于选中态、开关与主按钮</p>
+              </div>
+              <div class="swatches" id="swatches"></div>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">Mica 材质</p>
+                <p class="setting__desc">窗口背景采样桌面壁纸并模糊，关闭后使用纯色底板</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-mica" checked /><span></span></label>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">列表密度</p>
+                <p class="setting__desc">控制菜单项列表的行高</p>
+              </div>
+              <div class="segmented" id="density-picker">
+                <button type="button" data-density="compact">紧凑</button>
+                <button type="button" data-density="default" class="is-active">标准</button>
+                <button type="button" data-density="relaxed">宽松</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-card">
+            <header class="settings-card__head">
+              <h2>启动与后台</h2>
+              <p>后台服务负责持续监控新增菜单项</p>
+            </header>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">后台服务</p>
+                <p class="setting__desc">当前状态</p>
+              </div>
+              <div class="setting__control">
+                <span class="pill pill--success"><i></i>运行中</span>
+                <button class="btn btn--subtle" type="button" data-action="service">修复服务</button>
+              </div>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">随 Windows 启动</p>
+                <p class="setting__desc">开机后自动启动托盘宿主，第一时间拦截新增项</p>
+              </div>
+              <label class="switch"><input type="checkbox" data-setting="autostart" checked /><span></span></label>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">注册表写保护</p>
+                <p class="setting__desc">保护右键菜单相关注册表键，阻止第三方软件随意写入；退出程序后仍然生效</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-protect" /><span></span></label>
+            </div>
+
+            <div class="infobar infobar--danger" id="protect-warning" hidden>
+              <svg class="icon"><use href="#i-lock" /></svg>
+              <div class="infobar__body">
+                <p class="infobar__title">写保护已开启</p>
+                <p class="infobar__text">安装驱动、显卡驱动或会写入菜单的软件前请临时关闭，否则安装程序可能无法写入。</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-card">
+            <header class="settings-card__head">
+              <h2>数据与诊断</h2>
+              <p>日志、配置与导出</p>
+            </header>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">日志等级</p>
+                <p class="setting__desc">排查问题时建议使用详细</p>
+              </div>
+              <div class="select">
+                <select data-setting="loglevel">
+                  <option>精简</option>
+                  <option>标准</option>
+                  <option selected>详细</option>
+                </select>
+                <svg class="icon icon--16"><use href="#i-chevron" /></svg>
+              </div>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">数据目录</p>
+                <p class="setting__desc">配置、扫描基准与日志</p>
+              </div>
+              <div class="setting__control">
+                <code class="path">%LOCALAPPDATA%\ContextMenuManager</code>
+                <button class="btn btn--subtle" type="button" data-action="data-dir">打开</button>
+              </div>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">导出配置</p>
+                <p class="setting__desc">把当前启用状态与自定义项导出为 JSON，便于迁移</p>
+              </div>
+              <button class="btn btn--subtle" type="button" data-action="export">导出</button>
+            </div>
+
+            <div class="setting">
+              <div class="setting__text">
+                <p class="setting__title">界面语言</p>
+                <p class="setting__desc">原型阶段只提供简体中文</p>
+              </div>
+              <span class="pill pill--muted">简体中文</span>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="page" data-page="about">
+        <div class="page__head">
+          <div class="page__heading">
+            <h1 class="page__title">关于</h1>
+            <p class="page__sub">右键菜单管理器 · 界面原型</p>
+          </div>
+        </div>
+        <div class="scroll-area">
+          <div class="about">
+            <div class="about__hero">
+              <span class="app-mark app-mark--lg" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="M4.4 3.2 13 8l-3.7 1-1.5 3.7-3.4-9.5Z" fill="currentColor" />
+                  <path d="M13.4 11.9h3.3M13.4 14.9h3.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+              </span>
+              <div>
+                <h2>右键菜单管理器</h2>
+                <p class="about__ver">版本 1.0.0 预览 · Fluent 界面原型</p>
+              </div>
+            </div>
+
+            <p class="about__text">
+              管理文件、文件夹、目录背景、桌面、驱动器、新建、发送到、打开方式与 WinX 等场景的右键菜单项，
+              同时覆盖 Windows 11 新式 Packaged COM 菜单。所有改动都可回溯到具体的注册表位置与文件位置。
+            </p>
+
+            <div class="about__grid">
+              <div class="about__cell"><span>启用与禁用</span><p>通过系统键值隐藏菜单项，不做删除备份</p></div>
+              <div class="about__cell"><span>定位与编辑</span><p>修改名称、图标、命令，跳转注册表与文件</p></div>
+              <div class="about__cell"><span>新增检测</span><p>后台服务拦截第三方新增项并送入审核队列</p></div>
+              <div class="about__cell"><span>写保护</span><p>锁定菜单相关注册表键，阻止随意写入</p></div>
+            </div>
+
+            <div class="about__refs">
+              <p class="about__refs-title">参考项目</p>
+              <ul>
+                <li><code>BluePointLilac/ContextMenuManager</code><span>场景划分与启用/禁用机制</span></li>
+                <li><code>PLFJY/ContextMenuMgr</code><span>审核队列、写保护与 Win11 新菜单</span></li>
+                <li><code>iNKORE-NET/UI.WPF.Modern</code><span>Fluent 控件与 Mica 视觉参考</span></li>
+              </ul>
+            </div>
+
+            <div class="infobar infobar--warn">
+              <svg class="icon"><use href="#i-shield" /></svg>
+              <div class="infobar__body">
+                <p class="infobar__title">这是界面原型</p>
+                <p class="infobar__text">页面中的菜单项与注册表路径为示例数据，操作不会修改本机任何注册表。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="statusbar">
+    <span class="statusbar__item" id="status-scope">文件</span>
+    <span class="statusbar__dot"></span>
+    <span class="statusbar__item" id="status-count">启用 0 · 禁用 0</span>
+    <span class="statusbar__spacer"></span>
+    <span class="statusbar__item" id="status-protect"><svg class="icon icon--14"><use href="#i-lock" /></svg>写保护关闭</span>
+    <span class="statusbar__dot"></span>
+    <span class="statusbar__item" id="status-scan">刚刚扫描</span>
+  </footer>
+</div>
+
+<div class="toast-host" id="toast-host" role="status" aria-live="polite"></div>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-file" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 2.8h5.6l4 4v10a1 1 0 0 1-1 1H5.2a1 1 0 0 1-1-1V3.8a1 1 0 0 1 1-1Z"/><path d="M10.6 2.9v4.2h4.2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 6.2a1.6 1.6 0 0 1 1.6-1.6h3.1l1.6 2h5.9a1.6 1.6 0 0 1 1.6 1.6v6.2a1.6 1.6 0 0 1-1.6 1.6H4.4a1.6 1.6 0 0 1-1.6-1.6V6.2Z"/></symbol>
+  <symbol id="i-folder-open" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 14.4V6.2a1.6 1.6 0 0 1 1.6-1.6h3.1l1.6 2h4.6a1.6 1.6 0 0 1 1.6 1.6v.9"/><path d="M2.9 14.2 5 8.6a1 1 0 0 1 .94-.64h11a1 1 0 0 1 .95 1.32l-1.7 4.6a1 1 0 0 1-.95.66H4a1.1 1.1 0 0 1-1.1-1.34Z"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.8" width="15" height="10" rx="1.6"/><path d="M7.2 17h5.6M10 13.9V17"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6.6" width="15" height="6.8" rx="2.6"/><path d="M5.6 10h.01"/><circle cx="14.4" cy="10" r="0.85" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-add" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="2.8" width="14.4" height="14.4" rx="3.4"/><path d="M10 6.6v6.8M6.6 10h6.8"/></symbol>
+  <symbol id="i-send" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.9 9.6 16.6 3.4l-3.9 13-3-5.2-6.8-1.6Z"/><path d="M9.7 11.2 16.6 3.4"/></symbol>
+  <symbol id="i-openwith" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.2 3.4h5.4v5.4"/><path d="M16.4 3.6 8.6 11.4"/><path d="M8.2 4.2H5.4A1.6 1.6 0 0 0 3.8 5.8v8.8a1.6 1.6 0 0 0 1.6 1.6h8.8a1.6 1.6 0 0 0 1.6-1.6v-2.8"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="5.6" height="5.6" rx="1.4"/><rect x="11.4" y="3" width="5.6" height="5.6" rx="1.4"/><rect x="3" y="11.4" width="5.6" height="5.6" rx="1.4"/><rect x="11.4" y="11.4" width="5.6" height="5.6" rx="1.4"/></symbol>
+  <symbol id="i-package" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.6 16.8 6v8L10 17.4 3.2 14V6L10 2.6Z"/><path d="M3.4 6.1 10 9.4l6.6-3.3M10 9.5v7.7"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.4 2.8 9.9 7l4.2 1.5-4.2 1.5-1.5 4.2-1.5-4.2L2.7 8.5 6.9 7l1.5-4.2Z"/><path d="M15.2 12.4l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7.7-1.9Z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 16 4.7v5.1c0 3.4-2.4 6.3-6 7.7-3.6-1.4-6-4.3-6-7.7V4.7L10 2.5Z"/><path d="M7.6 9.7l1.8 1.8 3.2-3.4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.4 5.4h9.2M7.4 10h9.2M7.4 14.6h9.2"/><path d="M3.2 5.4l.9.9L5.6 4.7M3.2 14.1l.9.9 1.5-1.6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.9 6.4h4.4M12.2 6.4h4.9M2.9 13.6h2.6M10.4 13.6h6.7"/><circle cx="9.8" cy="6.4" r="2.1"/><circle cx="8" cy="13.6" r="2.1"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.5"/><path d="M10 2.6v2.1M10 15.3v2.1M17.4 10h-2.1M4.7 10H2.6M15.2 4.8l-1.5 1.5M6.3 13.7l-1.5 1.5M15.2 15.2l-1.5-1.5M6.3 6.3 4.8 4.8"/></symbol>
+  <symbol id="i-info" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.2"/><path d="M10 8.8v4.9M10 6.1v.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.9" cy="8.9" r="5.2"/><path d="M12.8 12.8 16.6 16.6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.6 3.5v4.1h-4.1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 5.8h12.8M7.8 5.8V4.4a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1v1.4"/><path d="M5.7 5.8l.8 9.7a1 1 0 0 0 1 .9h5a1 1 0 0 0 1-.9l.8-9.7"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 3.4l3.4 3.4L8 15.4H4.6v-3.4l8.6-8.6Z"/><path d="M11.7 4.9 15.1 8.3"/></symbol>
+  <symbol id="i-external" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 3.4h5.2v5.2M16.3 3.7 9.4 10.6"/><path d="M8.8 4.4H5.2a1.6 1.6 0 0 0-1.6 1.6v8.6a1.6 1.6 0 0 0 1.6 1.6h8.6a1.6 1.6 0 0 0 1.6-1.6v-3.4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 7.8 10 12.2l4.4-4.4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.4" y="8.8" width="11.2" height="8" rx="2.2"/><path d="M6.9 8.8V6.7a3.1 3.1 0 0 1 6.2 0v2.1"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="3.4" width="14.4" height="13.2" rx="2.2"/><path d="M12.4 3.6v12.8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 10.4 8 14l7.6-8.2"/></symbol>
+  <symbol id="i-min" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M4 10h12"/></symbol>
+  <symbol id="i-max" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><rect x="4.6" y="4.6" width="10.8" height="10.8" rx="1.6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></symbol>
+</svg>
+
+<script src="scripts/data.js"></script>
+<script src="scripts/app.js"></script>
+</body>
+</html>
