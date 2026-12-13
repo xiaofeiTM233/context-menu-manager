@@ -4,6 +4,7 @@
 // src/main.rs
 
 use context_menu_manager::ui::RootView;
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::*;
 
@@ -20,6 +21,8 @@ fn main() {
     application().with_assets(assets::AllAssets).run(|cx| {
         init(cx);
         Theme::global_mut(cx).font_family = "Microsoft YaHei UI".into();
+        // 系统默认按需隐藏滚动条，设计上要常驻显示。
+        Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
 
         let options = WindowOptions {
             window_background: WindowBackgroundAppearance::MicaBackdrop,

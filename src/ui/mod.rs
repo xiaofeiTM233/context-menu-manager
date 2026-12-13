@@ -4,15 +4,14 @@ use std::collections::HashMap;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::v_virtual_list;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, FontWeight, Image,
     ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba,
-    ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, hsla, img, linear_color_stop, linear_gradient, px, rgba, size,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, hsla, img,
+    linear_color_stop, linear_gradient, px, rgba,
 };
 
 use crate::model::{Layer, MenuEntry, Scope, Source, Variant};
@@ -145,9 +144,6 @@ enum Row {
     Item(MenuEntry),
 }
 
-const ROW_HEIGHT: f32 = 56.;
-const HEADER_HEIGHT: f32 = 31.;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
     All,
@@ -197,13 +193,11 @@ pub struct RootView {
     query: Entity<InputState>,
     picker_query: Entity<InputState>,
     picker_open: bool,
+    format_counts: HashMap<String, usize>,
+    global_count: usize,
     app_icon: std::sync::Arc<Image>,
     rows: Vec<Row>,
     picker_rows: Vec<Option<Variant>>,
-    items_scroll: gpui_kit::component::VirtualListScrollHandle,
-    picker_scroll: gpui_kit::component::VirtualListScrollHandle,
-    nav_scroll: ScrollHandle,
-    detail_scroll: ScrollHandle,
     query_text: String,
     filter: Filter,
     selected: Option<String>,
@@ -237,39 +231,56 @@ impl RootView {
             counts.insert(scope, registry::count_scope(scope));
         }
 
+        let variants = registry::scan_variants();
+        let mut format_counts = HashMap::new();
+        for variant in &variants {
+            format_counts.insert(variant.ext.clone(), registry::count_format(&variant.ext));
+        }
+        let global_count = registry::scan_scope(Scope::File, None).len();
+
+        let debug_scope = std::env::var("CM_DEBUG_SCOPE").ok();
+        let start_scope = match debug_scope.as_deref() {
+            Some("openwith") => Scope::OpenWith,
+            Some("sendto") => Scope::SendTo,
+            Some("winx") => Scope::WinX,
+            _ => Scope::File,
+        };
+
         let mut view = Self {
-            page: Page::Scope(Scope::File),
-            scope: Scope::File,
+            page: Page::Scope(start_scope),
+            scope: start_scope,
             variant: None,
-            variants: registry::scan_variants(),
+            variants,
             items: Vec::new(),
             counts,
             query,
             picker_query,
-            picker_open: false,
+            picker_open: std::env::var_os("CM_DEBUG_PICKER").is_some(),
+            format_counts,
+            global_count,
             app_icon: std::sync::Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../../assets/icon-256.png").to_vec(),
             )),
             rows: Vec::new(),
             picker_rows: Vec::new(),
-            items_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
-            picker_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
-            nav_scroll: ScrollHandle::default(),
-            detail_scroll: ScrollHandle::default(),
             query_text: String::new(),
             filter: Filter::All,
             selected: None,
             detail_visible: true,
             toast: None,
         };
+        if let Some(ext) = std::env::var("CM_DEBUG_EXT").ok() {
+            if view.variants.iter().any(|variant| variant.ext == ext) {
+                view.variant = Some(ext);
+            }
+        }
         view.reload(cx);
         view
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.items = registry::scan_scope(self.scope, self.variant.as_deref());
-        self.counts.insert(self.scope, self.items.len());
         if let Some(selected) = &self.selected {
             if !self.items.iter().any(|item| &item.id == selected) {
                 self.selected = None;
@@ -467,37 +478,6 @@ fn source_tag(kind: Source) -> Div {
         .child(kind.label())
 }
 
-// 滚动条必须铺成绝对定位覆盖层，否则会作为普通子元素参与布局而不显示。
-// 默认模式下只在滚动时闪现，这里改成常驻，并用原型令牌的灰色把手。
-fn scroll_overlay<H: gpui_kit::component::scroll::ScrollbarHandle + Clone>(
-    id: &'static str,
-    handle: &H,
-) -> Div {
-    div().absolute().inset_0().child(
-        Scrollbar::vertical(handle)
-            .id(id)
-            .mode(gpui_kit::component::scroll::ScrollbarMode::Hover)
-            .styles(|styles| {
-                styles
-                    .track(|track| track.bg(gpui_kit::transparent_black()))
-                    .thumb(|thumb| {
-                        thumb
-                            .bg(rgba(0x00000038))
-                            .width(px(6.))
-                            .radius(px(3.))
-                            .inset(px(2.))
-                    })
-                    .thumb_hover(|thumb| {
-                        thumb
-                            .bg(rgba(0x0000005C))
-                            .width(px(6.))
-                            .radius(px(3.))
-                            .inset(px(2.))
-                    })
-            }),
-    )
-}
-
 fn dot(color: Rgba) -> Div {
     div().size(px(6.)).rounded(px(3.)).bg(color)
 }
@@ -666,11 +646,10 @@ impl Render for RootView {
 impl RootView {
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut scroll = div()
-            .id("nav-scroll")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.nav_scroll)
+            .overflow_y_scrollbar()
+            .id("nav-scroll")
             .pr(px(2.))
             .flex()
             .flex_col()
@@ -751,14 +730,7 @@ impl RootView {
             .pt(px(4.))
             .pb(px(8.))
             .gap(px(4.))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(scroll)
-                    .child(scroll_overlay("nav-scrollbar", &self.nav_scroll)),
-            )
+            .child(scroll)
             .child(footer)
             .into_any_element()
     }
@@ -847,6 +819,7 @@ impl RootView {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .rounded(px(8.))
             .bg(layer())
             .border_1()
@@ -869,38 +842,13 @@ impl RootView {
         if self.rows.is_empty() {
             list_card = list_card.child(self.empty_state());
         } else {
-            let sizes: Vec<Size<gpui_kit::Pixels>> = self
-                .rows
-                .iter()
-                .map(|row| {
-                    let height = match row {
-                        Row::Header { .. } => HEADER_HEIGHT,
-                        Row::Item(_) => ROW_HEIGHT,
-                    };
-                    size(px(0.), px(height))
-                })
-                .collect();
-
-            let list = v_virtual_list(
-                cx.entity(),
-                "item-list",
-                std::rc::Rc::new(sizes),
-                |this, range, _window, cx| {
-                    range
-                        .map(|index| this.render_row(index, cx))
-                        .collect::<Vec<AnyElement>>()
-                },
-            )
-            .track_scroll(&self.items_scroll);
-
-            list_card = list_card.child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .child(scroll_overlay("items-scrollbar", &self.items_scroll)),
-            );
+            let list = div()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .id("item-list")
+                .children((0..self.rows.len()).map(|index| self.render_row(index, cx)));
+            list_card = list_card.child(list);
         }
 
         let mut body = div()
@@ -910,7 +858,6 @@ impl RootView {
             .flex()
             .gap(px(14.))
             .px(px(28.))
-            .pb(px(20.))
             .child(list_card);
 
         if self.detail_visible {
@@ -1012,6 +959,10 @@ impl RootView {
                         ButtonKind::Outline,
                         cx.listener(|this, _, _, cx| {
                             this.variants = registry::scan_variants();
+                            for scope in Scope::MENU {
+                                let count = registry::count_scope(scope);
+                                this.counts.insert(scope, count);
+                            }
                             this.reload(cx);
                             this.toast = Some("已重新扫描注册表".to_string());
                             cx.notify();
@@ -1246,23 +1197,14 @@ impl RootView {
         }
         self.picker_rows = rows;
 
-        let sizes: Vec<Size<gpui_kit::Pixels>> = self
-            .picker_rows
-            .iter()
-            .map(|_| size(px(0.), px(30.)))
-            .collect();
-
-        let list = v_virtual_list(
-            cx.entity(),
-            "picker-list",
-            std::rc::Rc::new(sizes),
-            |this, range, _window, cx| {
-                range
-                    .map(|index| this.render_picker_row(index, cx))
-                    .collect::<Vec<AnyElement>>()
-            },
-        )
-        .track_scroll(&self.picker_scroll);
+        let mut list = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .id("picker-list");
+        for index in 0..self.picker_rows.len() {
+            list = list.child(self.render_picker_row(index, cx));
+        }
 
         div()
             .id("type-picker-panel")
@@ -1271,7 +1213,8 @@ impl RootView {
             .top(px(34.))
             .left(px(0.))
             .w(px(420.))
-            .h(px(360.))
+            .h(px(366.))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .rounded(px(6.))
@@ -1305,14 +1248,7 @@ impl RootView {
                         ),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .child(scroll_overlay("picker-scrollbar", &self.picker_scroll)),
-            )
+            .child(list)
             .child(
                 div()
                     .px(px(10.))
@@ -1339,7 +1275,9 @@ impl RootView {
                 .items_center()
                 .gap(px(10.))
                 .h(px(30.))
-                .px(px(10.))
+                .w(px(388.))
+                .pl(px(10.))
+                .pr(px(10.))
                 .rounded(px(4.))
                 .bg(if self.variant.is_none() {
                     selected_bg()
@@ -1356,17 +1294,24 @@ impl RootView {
                 }))
                 .child(
                     div()
-                        .w(px(70.))
+                        .w(px(64.))
                         .text_size(px(12.))
                         .text_color(accent())
                         .child("全部"),
                 )
                 .child(
                     div()
-                        .flex_1()
+                        .w(px(224.))
                         .text_size(px(12.5))
                         .text_color(text_1())
                         .child("所有文件"),
+                )
+                .child(
+                    div().w(px(56.)).flex().justify_end().child(
+                        text(format!("{} 项", self.global_count))
+                            .text_size(px(11.))
+                            .text_color(text_3()),
+                    ),
                 )
                 .into_any_element();
         };
@@ -1380,7 +1325,9 @@ impl RootView {
             .items_center()
             .gap(px(10.))
             .h(px(30.))
-            .px(px(10.))
+            .w(px(388.))
+            .pl(px(10.))
+            .pr(px(10.))
             .rounded(px(4.))
             .bg(if active { selected_bg() } else { transparent() })
             .cursor_pointer()
@@ -1393,24 +1340,28 @@ impl RootView {
             }))
             .child(
                 div()
-                    .w(px(70.))
+                    .w(px(64.))
                     .text_size(px(12.))
                     .text_color(accent())
                     .child(variant.ext.clone()),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .w(px(224.))
                     .truncate()
                     .text_size(px(12.5))
                     .text_color(text_1())
                     .child(variant.label.clone()),
             )
             .child(
-                text(variant.category)
+                div().w(px(56.)).flex().justify_end().child(
+                    text(format!(
+                        "{} 项",
+                        self.format_counts.get(&variant.ext).copied().unwrap_or(0)
+                    ))
                     .text_size(px(11.))
                     .text_color(text_3()),
+                ),
             )
             .into_any_element()
     }
@@ -1660,13 +1611,12 @@ impl RootView {
 
     fn detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut panel = div()
-            .id("detail-panel")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.detail_scroll)
+            .overflow_y_scrollbar()
+            .id("detail-panel")
             .gap(px(12.))
             .p(px(16.))
             .rounded(px(8.))
@@ -1685,6 +1635,19 @@ impl RootView {
                     .filter(|item| item.kind == Source::ThirdParty)
                     .count();
                 let locked = self.items.iter().filter(|item| item.locked).count();
+
+                let root_path = if self.scope == Scope::OpenWith {
+                    self.variant
+                        .as_deref()
+                        .map(|ext| {
+                            format!(
+                                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithList"
+                            )
+                        })
+                        .unwrap_or_else(|| self.scope.root_path().to_string())
+                } else {
+                    self.scope.root_path().to_string()
+                };
 
                 let mut preview = div()
                     .flex()
@@ -1755,7 +1718,7 @@ impl RootView {
                     )
                     .child(text("菜单预览").text_size(px(10.5)).text_color(text_3()))
                     .child(preview)
-                    .child(self.detail_field("注册表根路径", self.scope.root_path()))
+                    .child(self.detail_field("注册表根路径", &root_path))
                     .child(
                         div()
                             .flex()
@@ -1793,9 +1756,14 @@ impl RootView {
                             .border_1()
                             .border_color(rgba(0x9D5D0033))
                             .child(Icon::new(IconName::Info).size(px(14.)).text_color(warn()))
-                            .child(div().flex_1().text_size(px(11.)).text_color(warn()).child(
-                                "禁用只写入 LegacyDisable，不删除任何注册表键，随时可以恢复。",
-                            )),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.))
+                                    .text_color(warn())
+                                    .child("禁用只写入 LegacyDisable，不删除任何注册表键，随时可以恢复。"),
+                            ),
                     )
                     .child(
                         div()
@@ -1975,19 +1943,18 @@ impl RootView {
         }
 
         div()
-            .relative()
             .flex()
             .flex_col()
             .flex_none()
             .w(px(336.))
             .min_h_0()
+            .overflow_hidden()
             .rounded(px(8.))
             .bg(layer())
             .border_1()
             .border_color(stroke())
             .shadow_sm()
             .child(panel)
-            .child(scroll_overlay("detail-scrollbar", &self.detail_scroll))
             .into_any_element()
     }
 
