@@ -270,9 +270,6 @@ impl RootView {
             detail_visible: true,
             toast: None,
         };
-        if start_scope == Scope::OpenWith {
-            view.variant = Some(".txt".to_string());
-        }
         if let Some(ext) = std::env::var("CM_DEBUG_EXT").ok() {
             if view.variants.iter().any(|variant| variant.ext == ext) {
                 view.variant = Some(ext);
@@ -308,16 +305,7 @@ impl RootView {
                         .as_deref()
                         .is_some_and(|ext| self.variants.iter().any(|v| v.ext == ext));
                     if !keep {
-                        // 打开方式没有「全部」视图，进入时直接选一个可用格式。
-                        self.variant = if scope == Scope::OpenWith {
-                            self.variants
-                                .iter()
-                                .find(|variant| variant.ext == ".txt")
-                                .or_else(|| self.variants.first())
-                                .map(|variant| variant.ext.clone())
-                        } else {
-                            None
-                        };
+                        self.variant = None;
                     }
                 }
                 self.reload(cx);
@@ -377,6 +365,23 @@ impl RootView {
     fn selected_item(&self) -> Option<MenuEntry> {
         let id = self.selected.as_deref()?;
         self.items.iter().find(|item| item.id == id).cloned()
+    }
+
+    // 「全部」在文件页是全局项，在打开方式页是跨格式汇总，文案与数量都要区分。
+    fn all_label(&self) -> &'static str {
+        if self.scope == Scope::OpenWith {
+            "所有类型"
+        } else {
+            "所有文件"
+        }
+    }
+
+    fn all_meta(&self) -> String {
+        if self.scope == Scope::OpenWith {
+            format!("{} 种格式", self.variants.len())
+        } else {
+            format!("{} 项", self.global_count)
+        }
     }
 
     fn current_variant(&self) -> Option<Variant> {
@@ -1091,7 +1096,7 @@ impl RootView {
         let current = self
             .current_variant()
             .map(|v| format!("{} {}", v.ext, v.label))
-            .unwrap_or_else(|| "所有文件".to_string());
+            .unwrap_or_else(|| self.all_label().to_string());
         let formats = self.variants.len();
         let meta = format!("{formats} 种");
         let open = self.picker_open;
@@ -1316,11 +1321,11 @@ impl RootView {
                         .w(px(224.))
                         .text_size(px(12.5))
                         .text_color(text_1())
-                        .child("所有文件"),
+                        .child(self.all_label()),
                 )
                 .child(
                     div().w(px(56.)).flex().justify_end().child(
-                        text(format!("{} 项", self.global_count))
+                        text(self.all_meta())
                             .text_size(px(11.))
                             .text_color(text_3()),
                     ),

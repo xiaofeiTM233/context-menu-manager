@@ -88,7 +88,7 @@ impl Scope {
     pub fn pending_note(self) -> Option<&'static str> {
         match self {
             Scope::New => Some("「新建」子菜单需要按 ShellNew 模板逐个登记，本版本暂未扫描"),
-            Scope::OpenWith => Some("打开方式按扩展名登记，选择文件类型后查看候补程序"),
+            Scope::OpenWith => None,
             Scope::Win11 => {
                 Some("Windows 11 精简菜单由打包应用注册，需要读取 PackagedCom 目录，本版本暂未扫描")
             }

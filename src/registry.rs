@@ -453,11 +453,10 @@ pub fn scan_scope(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
                 ));
             }
         }
-        Scope::OpenWith => {
-            if let Some(ext) = ext {
-                items.extend(scan_openwith(ext));
-            }
-        }
+        Scope::OpenWith => match ext {
+            Some(ext) => items.extend(scan_openwith(ext)),
+            None => items.extend(scan_openwith_all()),
+        },
         Scope::SendTo => items.extend(scan_shortcut_dir(sendto_dir(), scope)),
         Scope::WinX => items.extend(scan_winx()),
         Scope::New | Scope::Win11 | Scope::Custom => {}
@@ -673,6 +672,38 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
         });
     }
 
+    items
+}
+
+/// 汇总所有扩展名的打开方式，按程序名去重。
+pub fn scan_openwith_all() -> Vec<MenuEntry> {
+    let mut merged: Vec<(String, MenuEntry, usize)> = Vec::new();
+    for variant in scan_variants() {
+        for entry in scan_openwith(&variant.ext) {
+            let key = entry.name.to_lowercase();
+            match merged.iter_mut().find(|(name, _, _)| *name == key) {
+                Some((_, _, formats)) => *formats += 1,
+                None => merged.push((key, entry, 1)),
+            }
+        }
+    }
+
+    let layer = Layer::Section {
+        title: "全部格式汇总".to_string(),
+        hint: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\<ext>\\OpenWithList"
+            .to_string(),
+    };
+
+    let mut items: Vec<MenuEntry> = merged
+        .into_iter()
+        .map(|(_, mut entry, formats)| {
+            entry.locked = true;
+            entry.layer = layer.clone();
+            entry.note = Some(format!("登记在 {formats} 种格式下；启停请在具体格式中进行"));
+            entry
+        })
+        .collect();
+    items.sort_by(|left, right| right.note.cmp(&left.note).then(left.name.cmp(&right.name)));
     items
 }
 
