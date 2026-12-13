@@ -1,10 +1,10 @@
 // build.rs
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 // 把 assets/icon.ico 编进可执行文件资源，资源管理器与任务栏才有图标。
-// 只有 Windows 且能定位到 rc.exe 时才执行，缺少工具链时静默跳过而不是让构建失败。
+// rc.exe 对含中文的路径不可靠，统一先复制到临时目录再用纯 ASCII 路径编译。
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
@@ -20,26 +20,41 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let icon = manifest_dir.join("assets").join("icon.ico");
     if !icon.exists() {
+        println!("cargo:warning=缺少 assets/icon.ico，跳过图标嵌入");
         return;
     }
 
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let res = out_dir.join("app_icon.res");
-    let rc_file = out_dir.join("app_icon.rc");
-    let icon_literal = icon.display().to_string().replace('\\', "\\\\");
-    std::fs::write(&rc_file, format!("1 ICON \"{icon_literal}\"\n")).ok();
+    let work = std::env::temp_dir().join("cmm-icon-build");
+    let _ = std::fs::create_dir_all(&work);
+    let icon_copy = work.join("app.ico");
+    let rc_file = work.join("app.rc");
+    let res = work.join("app.res");
 
-    let status = Command::new(&rc)
+    if std::fs::copy(&icon, &icon_copy).is_err() {
+        println!("cargo:warning=复制图标到临时目录失败，跳过嵌入");
+        return;
+    }
+    let icon_literal = icon_copy.display().to_string().replace('\\', "\\\\");
+    if std::fs::write(&rc_file, format!("1 ICON \"{icon_literal}\"\n")).is_err() {
+        println!("cargo:warning=写入 rc 脚本失败，跳过嵌入");
+        return;
+    }
+
+    let output = Command::new(&rc)
         .args(["/nologo", "/fo"])
         .arg(&res)
         .arg(&rc_file)
-        .status();
+        .output();
 
-    match status {
-        Ok(status) if status.success() => {
+    match output {
+        Ok(out) if out.status.success() && res.exists() => {
             println!("cargo:rustc-link-arg-bins={}", res.display());
         }
-        _ => println!("cargo:warning=rc.exe 编译图标资源失败，跳过嵌入"),
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            println!("cargo:warning=rc.exe 失败，跳过图标嵌入：{stderr}");
+        }
+        Err(err) => println!("cargo:warning=无法执行 rc.exe：{err}"),
     }
 }
 
@@ -54,8 +69,9 @@ fn find_rc() -> Option<PathBuf> {
     for kits in [
         "C:\\Program Files (x86)\\Windows Kits\\10",
         "D:\\Windows Kits\\10",
+        "C:\\Program Files\\Windows Kits\\10",
     ] {
-        let bin = Path::new(kits).join("bin");
+        let bin = std::path::Path::new(kits).join("bin");
         let Ok(entries) = std::fs::read_dir(&bin) else {
             continue;
         };
