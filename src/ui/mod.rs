@@ -2,65 +2,81 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::AppContext as _;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::component::{Icon, IconName, TitleBar};
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::v_virtual_list;
+use gpui_kit::component::{Icon, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, FontWeight, IntoElement, Render, Rgba, SharedString, Window,
-    div, px, rgba,
-};
-use gpui_kit::{
-    InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, FontWeight, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba,
+    ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, hsla, img, linear_color_stop, linear_gradient, px, rgba, size,
 };
 
 use crate::model::{Layer, MenuEntry, Scope, Source, Variant};
 use crate::registry;
 
-mod palette {
-    use gpui_kit::{Rgba, rgba};
+// 设计令牌取自原型 styles/tokens.css 的明色主题，数值保持一一对应。
 
-    pub fn app_bg() -> Rgba {
-        rgba(0xF3F3F3FF)
-    }
-    pub fn sidebar_bg() -> Rgba {
-        rgba(0xF7F7F7FF)
-    }
-    pub fn surface() -> Rgba {
-        rgba(0xFFFFFFFF)
-    }
-    pub fn stroke() -> Rgba {
-        rgba(0xE4E4E4FF)
-    }
-    pub fn stroke_soft() -> Rgba {
-        rgba(0xEFEFEFff)
-    }
-    pub fn text_1() -> Rgba {
-        rgba(0x1B1B1BFF)
-    }
-    pub fn text_2() -> Rgba {
-        rgba(0x5D5D5DFF)
-    }
-    pub fn text_3() -> Rgba {
-        rgba(0x8A8A8AFF)
-    }
-    pub fn accent() -> Rgba {
-        rgba(0x0A67C2FF)
-    }
-    pub fn accent_soft() -> Rgba {
-        rgba(0xE8F1FBFF)
-    }
-    pub fn hover() -> Rgba {
-        rgba(0xF2F2F2FF)
-    }
-    pub fn track_off() -> Rgba {
-        rgba(0xC7C7C7FF)
-    }
+fn mica() -> Rgba {
+    rgba(0xF4F4F6C2)
 }
-
-use palette::*;
+fn layer() -> Rgba {
+    rgba(0xFFFFFFA8)
+}
+fn layer_strong() -> Rgba {
+    rgba(0xFFFFFFDB)
+}
+fn layer_sunken() -> Rgba {
+    rgba(0xFFFFFF66)
+}
+fn hover() -> Rgba {
+    rgba(0x0000000B)
+}
+fn press() -> Rgba {
+    rgba(0x00000012)
+}
+fn stroke() -> Rgba {
+    rgba(0x00000013)
+}
+fn stroke_control() -> Rgba {
+    rgba(0x0000003D)
+}
+fn text_1() -> Rgba {
+    rgba(0x191919FF)
+}
+fn text_2() -> Rgba {
+    rgba(0x5B5B5BFF)
+}
+fn text_3() -> Rgba {
+    rgba(0x8A8A8AFF)
+}
+fn accent() -> Rgba {
+    rgba(0x0067C0FF)
+}
+fn accent_bg() -> Rgba {
+    rgba(0x0067C01A)
+}
+fn accent_stroke() -> Rgba {
+    rgba(0x0067C042)
+}
+fn selected_bg() -> Rgba {
+    rgba(0x0067C017)
+}
+fn success() -> Rgba {
+    rgba(0x0F7B0FFF)
+}
+fn warn() -> Rgba {
+    rgba(0x9D5D00FF)
+}
+fn warn_bg() -> Rgba {
+    rgba(0x9D5D001A)
+}
+fn transparent() -> Rgba {
+    rgba(0x00000000)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -94,7 +110,43 @@ impl Page {
             Page::About => "版本信息与注册表操作说明",
         }
     }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::Scope(scope) => scope_icon(scope),
+            Page::Enhance => IconName::Sparkles,
+            Page::Rules => IconName::ListChecks,
+            Page::Review => IconName::ShieldAlert,
+            Page::Settings => IconName::Settings,
+            Page::About => IconName::Info,
+        }
+    }
 }
+
+fn scope_icon(scope: Scope) -> IconName {
+    match scope {
+        Scope::File => IconName::File,
+        Scope::Folder => IconName::Folder,
+        Scope::FolderBackground => IconName::FolderOpen,
+        Scope::DesktopBackground => IconName::Monitor,
+        Scope::Drive => IconName::HardDrive,
+        Scope::New => IconName::Plus,
+        Scope::SendTo => IconName::Send,
+        Scope::OpenWith => IconName::ExternalLink,
+        Scope::WinX => IconName::LayoutGrid,
+        Scope::Win11 => IconName::Layers,
+        Scope::Custom => IconName::Sparkles,
+    }
+}
+
+#[derive(Clone)]
+enum Row {
+    Header { layer: Layer, count: usize },
+    Item(MenuEntry),
+}
+
+const ROW_HEIGHT: f32 = 56.;
+const HEADER_HEIGHT: f32 = 31.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -145,6 +197,13 @@ pub struct RootView {
     query: Entity<InputState>,
     picker_query: Entity<InputState>,
     picker_open: bool,
+    app_icon: std::sync::Arc<Image>,
+    rows: Vec<Row>,
+    picker_rows: Vec<Option<Variant>>,
+    items_scroll: gpui_kit::component::VirtualListScrollHandle,
+    picker_scroll: gpui_kit::component::VirtualListScrollHandle,
+    nav_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
     query_text: String,
     filter: Filter,
     selected: Option<String>,
@@ -188,6 +247,16 @@ impl RootView {
             query,
             picker_query,
             picker_open: false,
+            app_icon: std::sync::Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../assets/icon-256.png").to_vec(),
+            )),
+            rows: Vec::new(),
+            picker_rows: Vec::new(),
+            items_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
+            picker_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
+            nav_scroll: ScrollHandle::default(),
+            detail_scroll: ScrollHandle::default(),
             query_text: String::new(),
             filter: Filter::All,
             selected: None,
@@ -241,7 +310,7 @@ impl RootView {
             return;
         };
         if item.locked {
-            self.toast = Some(format!("「{}」是只读项，本版本不允许改写", item.name));
+            self.toast = Some(format!("「{}」是受保护项，本版本不允许改写", item.name));
             cx.notify();
             return;
         }
@@ -296,27 +365,222 @@ fn text(content: impl Into<SharedString>) -> Div {
     div().child(content.into())
 }
 
-fn pill(label: impl Into<SharedString>, fg: Rgba, bg: Rgba) -> Div {
-    div()
-        .px(px(6.))
-        .h(px(17.))
-        .rounded(px(3.))
-        .bg(bg)
-        .text_size(px(11.))
-        .text_color(fg)
-        .font_weight(FontWeight::MEDIUM)
-        .flex()
-        .items_center()
-        .child(label.into())
+// 副标题里的程序名：优先取启动命令的可执行文件名，取不到再退回来源类别。
+fn brand_of(item: &MenuEntry) -> String {
+    if let Some(command) = &item.command {
+        let lower = command.to_lowercase();
+        if let Some(index) = lower.find(".exe") {
+            let head = &command[..index + 4];
+            let path = head
+                .trim_matches('"')
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(head)
+                .trim_matches('"');
+            if !path.is_empty() {
+                return path
+                    .trim_end_matches(".exe")
+                    .trim_end_matches(".EXE")
+                    .to_string();
+            }
+        }
+    }
+    match item.kind {
+        Source::System => "Windows".to_string(),
+        Source::ThirdParty => "第三方".to_string(),
+        Source::User => "用户".to_string(),
+        Source::Packaged => "打包应用".to_string(),
+    }
 }
 
-fn source_colors(kind: Source) -> (Rgba, Rgba) {
-    match kind {
-        Source::System => (rgba(0x2F6690FF), rgba(0xE6EFF7FF)),
-        Source::ThirdParty => (rgba(0x8A5A16FF), rgba(0xFAF0DEFF)),
-        Source::User => (rgba(0x2C6B4FFF), rgba(0xE3F3EAFF)),
-        Source::Packaged => (rgba(0x6A4C93FF), rgba(0xF0EAFBFF)),
+fn tile_initial(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+fn tone_of(name: &str) -> f32 {
+    let mut hash: u32 = 0;
+    for byte in name.bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(byte as u32);
     }
+    (hash % 360) as f32 / 360.0
+}
+
+// 应用磁贴：按名称散列出色相，系统项固定为石墨灰，与原型 app-tile 一致。
+fn app_tile(name: &str, kind: Source, size: f32, font: f32) -> Div {
+    let radius = if size > 32.0 { 10.0 } else { 7.0 };
+    let background = match kind {
+        Source::System => linear_gradient(
+            150.,
+            linear_color_stop(hsla(0.58, 0.09, 0.65, 1.), 0.),
+            linear_color_stop(hsla(0.58, 0.11, 0.47, 1.), 1.),
+        ),
+        _ => {
+            let hue = tone_of(name);
+            linear_gradient(
+                150.,
+                linear_color_stop(hsla(hue, 0.68, 0.56, 1.), 0.),
+                linear_color_stop(hsla(hue + 0.078, 0.64, 0.42, 1.), 1.),
+            )
+        }
+    };
+
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(radius))
+        .bg(background)
+        .text_size(px(font))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgba(0xFFFFFFFF))
+        .child(tile_initial(name))
+}
+
+fn tag_colors(kind: Source) -> (Rgba, Rgba, Rgba) {
+    match kind {
+        Source::System => (text_2(), hover(), stroke()),
+        Source::ThirdParty => (rgba(0x1B5C93FF), accent_bg(), accent_stroke()),
+        Source::User => (rgba(0x8764B8FF), rgba(0x8764B81A), rgba(0x8764B83D)),
+        Source::Packaged => (rgba(0x0B6A80FF), rgba(0x0B8CAA1A), rgba(0x0B8CAA38)),
+    }
+}
+
+fn source_tag(kind: Source) -> Div {
+    let (fg, bg, border) = tag_colors(kind);
+    div()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(px(11.))
+        .text_color(fg)
+        .whitespace_nowrap()
+        .flex_none()
+        .child(kind.label())
+}
+
+// 滚动条必须铺成绝对定位覆盖层，否则会作为普通子元素参与布局而不显示。
+// 默认模式下只在滚动时闪现，这里改成常驻，并用原型令牌的灰色把手。
+fn scroll_overlay<H: gpui_kit::component::scroll::ScrollbarHandle + Clone>(
+    id: &'static str,
+    handle: &H,
+) -> Div {
+    div().absolute().inset_0().child(
+        Scrollbar::vertical(handle)
+            .id(id)
+            .mode(gpui_kit::component::scroll::ScrollbarMode::Hover)
+            .styles(|styles| {
+                styles
+                    .track(|track| track.bg(gpui_kit::transparent_black()))
+                    .thumb(|thumb| {
+                        thumb
+                            .bg(rgba(0x00000038))
+                            .width(px(6.))
+                            .radius(px(3.))
+                            .inset(px(2.))
+                    })
+                    .thumb_hover(|thumb| {
+                        thumb
+                            .bg(rgba(0x0000005C))
+                            .width(px(6.))
+                            .radius(px(3.))
+                            .inset(px(2.))
+                    })
+            }),
+    )
+}
+
+fn dot(color: Rgba) -> Div {
+    div().size(px(6.)).rounded(px(3.)).bg(color)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ButtonKind {
+    Outline,
+    Accent,
+    Subtle,
+}
+
+fn button(
+    id: impl Into<gpui_kit::ElementId>,
+    label: &'static str,
+    icon: IconName,
+    kind: ButtonKind,
+    handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    let (bg, fg, border, icon_fg) = match kind {
+        ButtonKind::Accent => (
+            accent(),
+            rgba(0xFFFFFFFF),
+            rgba(0x00000000),
+            rgba(0xFFFFFFFF),
+        ),
+        ButtonKind::Outline => (layer_strong(), text_1(), stroke(), text_2()),
+        ButtonKind::Subtle => (transparent(), text_2(), transparent(), text_2()),
+    };
+
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(7.))
+        .h(px(32.))
+        .px(px(13.))
+        .rounded(px(4.))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(13.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .when(kind == ButtonKind::Outline, |el| {
+            el.border_1().border_color(border)
+        })
+        .when(kind == ButtonKind::Subtle, |el| {
+            el.border_1().border_color(transparent())
+        })
+        .hover(move |s| {
+            if kind == ButtonKind::Accent {
+                s.opacity(0.92)
+            } else {
+                s.bg(hover())
+            }
+        })
+        .active(|s| s.bg(press()))
+        .on_click(handler)
+        .child(Icon::new(icon).size(px(15.)).text_color(icon_fg))
+        .child(label)
+}
+
+fn icon_button(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    pressed: bool,
+    handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(32.))
+        .rounded(px(4.))
+        .bg(if pressed { hover() } else { transparent() })
+        .text_color(text_2())
+        .cursor_pointer()
+        .hover(|s| s.bg(hover()))
+        .active(|s| s.bg(press()))
+        .on_click(handler)
+        .child(Icon::new(icon).size(px(16.)).text_color(text_2()))
 }
 
 impl Render for RootView {
@@ -325,37 +589,38 @@ impl Render for RootView {
 
         div()
             .relative()
-            .size_full()
             .flex()
             .flex_col()
-            .bg(app_bg())
+            .size_full()
+            .overflow_hidden()
+            .bg(mica())
             .text_color(text_1())
             .text_size(px(13.))
-            .font_family("Microsoft YaHei UI")
             .child(
-                TitleBar::new().child(
+                TitleBar::new().h(px(42.)).bg(transparent()).child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(12.))
+                        .gap(px(9.))
+                        .px(px(14.))
+                        .child(img(self.app_icon.clone()).flex_none().w(px(22.)).h(px(22.)))
+                        .child(
+                            text("右键菜单管理器")
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
                         .child(
                             div()
-                                .size(px(18.))
+                                .px(px(7.))
+                                .py(px(1.))
                                 .rounded(px(4.))
-                                .bg(accent())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    text("菜")
-                                        .text_size(px(10.))
-                                        .text_color(surface())
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                ),
-                        )
-                        .child(text("右键菜单管理器").text_size(px(12.5)))
-                        .child(pill("原型 → 实现", text_3(), rgba(0x00000000))),
+                                .border_1()
+                                .border_color(stroke())
+                                .bg(layer_strong())
+                                .text_size(px(10.5))
+                                .text_color(text_2())
+                                .child("gpui 实现"),
+                        ),
                 ),
             )
             .child(
@@ -364,16 +629,19 @@ impl Render for RootView {
                     .min_h_0()
                     .flex()
                     .child(self.sidebar(cx))
-                    .child(div().flex_1().min_w_0().p(px(12.)).child(match self.page {
-                        Page::Scope(_) => self.scope_page(cx),
-                        page => self.pending_page(page, cx),
-                    })),
+                    .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
+                        match self.page {
+                            Page::Scope(_) => self.scope_page(cx),
+                            page => self.pending_page(page, cx),
+                        },
+                    )),
             )
+            .child(self.status_bar())
             .when_some(toast, |el, message| {
                 el.child(
                     div()
                         .absolute()
-                        .bottom(px(20.))
+                        .bottom(px(46.))
                         .left(px(0.))
                         .right(px(0.))
                         .flex()
@@ -384,8 +652,9 @@ impl Render for RootView {
                                 .py(px(7.))
                                 .rounded(px(6.))
                                 .bg(rgba(0x2B2B2BF5))
-                                .text_color(surface())
+                                .text_color(rgba(0xFFFFFFFF))
                                 .text_size(px(12.))
+                                .shadow_lg()
                                 .child(message),
                         ),
                 )
@@ -395,109 +664,163 @@ impl Render for RootView {
 
 impl RootView {
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut column = div()
-            .w(px(226.))
-            .h_full()
+        let mut scroll = div()
+            .id("nav-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
+            .pr(px(2.))
             .flex()
             .flex_col()
-            .bg(sidebar_bg())
-            .border_r_1()
-            .border_color(stroke())
-            .py(px(8.))
-            .px(px(8.))
-            .gap(px(1.));
+            .gap(px(4.));
 
-        column = column.child(
+        scroll = scroll.child(
             div()
-                .px(px(10.))
-                .pt(px(6.))
-                .pb(px(4.))
-                .text_size(px(11.))
+                .mt(px(4.))
+                .mb(px(4.))
+                .px(px(12.))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_3())
                 .child("菜单场景"),
         );
 
         for scope in Scope::MENU {
             let count = self.counts.get(&scope).copied().unwrap_or(0);
-            let active = self.page == Page::Scope(scope);
             let page = Page::Scope(scope);
-            column = column.child(self.nav_item(
-                scope.label(),
+            scroll = scroll.child(self.nav_item(
+                page,
                 Some(count),
-                active,
+                self.page == page,
+                Some(scope_icon(scope)),
                 cx.listener(move |this, _, _, cx| this.goto(page, cx)),
             ));
         }
 
-        column = column.child(
+        scroll = scroll.child(
             div()
-                .px(px(10.))
-                .pt(px(10.))
-                .pb(px(4.))
-                .text_size(px(11.))
+                .mt(px(14.))
+                .mb(px(4.))
+                .px(px(12.))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_3())
                 .child("增强与保护"),
         );
 
-        for (page, badge) in [
-            (Page::Enhance, None),
-            (Page::Rules, None),
-            (Page::Review, Some(3usize)),
-            (Page::Settings, None),
-            (Page::About, None),
-        ] {
-            let active = self.page == page;
-            column = column.child(self.nav_item(
-                page.label(),
+        for page in [Page::Enhance, Page::Rules, Page::Review] {
+            let badge = if page == Page::Review { Some(3) } else { None };
+            scroll = scroll.child(self.nav_item(
+                page,
                 badge,
-                active,
+                self.page == page,
+                Some(page.icon()),
                 cx.listener(move |this, _, _, cx| this.goto(page, cx)),
             ));
         }
 
-        column.into_any_element()
+        let mut footer = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .pt(px(8.))
+            .mt(px(8.))
+            .border_t_1()
+            .border_color(stroke());
+
+        for page in [Page::Settings, Page::About] {
+            footer = footer.child(self.nav_item(
+                page,
+                None,
+                self.page == page,
+                Some(page.icon()),
+                cx.listener(move |this, _, _, cx| this.goto(page, cx)),
+            ));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(268.))
+            .min_h_0()
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(8.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(scroll)
+                    .child(scroll_overlay("nav-scrollbar", &self.nav_scroll)),
+            )
+            .child(footer)
+            .into_any_element()
     }
 
     fn nav_item(
         &self,
-        label: &'static str,
+        page: Page,
         count: Option<usize>,
         active: bool,
+        icon: Option<IconName>,
         handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> AnyElement {
-        let fg = if active { accent() } else { text_1() };
-        let bg = if active {
-            accent_soft()
-        } else {
-            rgba(0x00000000)
-        };
-
-        div()
-            .id(label)
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(px(5.))
+        let item = div()
+            .id(SharedString::from(page.label()))
+            .relative()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .bg(bg)
-            .hover(|s| s.bg(if active { accent_soft() } else { hover() }))
+            .gap(px(12.))
+            .h(px(38.))
+            .px(px(12.))
+            .rounded(px(4.))
+            .bg(if active { hover() } else { transparent() })
             .cursor_pointer()
+            .hover(move |s| s.bg(hover()))
+            .active(|s| s.bg(press()))
             .on_click(handler)
-            .child(text(label).text_color(fg).text_size(px(13.)))
-            .when_some(count, |el, count| {
-                if count == 0 {
-                    el
-                } else {
-                    el.child(
-                        text(count.to_string())
-                            .text_size(px(11.))
-                            .text_color(text_3()),
-                    )
-                }
+            .when(active, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(9.))
+                        .bottom(px(9.))
+                        .w(px(3.))
+                        .rounded(px(2.))
+                        .bg(accent()),
+                )
             })
-            .into_any_element()
+            .when_some(icon, |el, icon| {
+                el.child(Icon::new(icon).size(px(16.)).text_color(if active {
+                    accent()
+                } else {
+                    text_2()
+                }))
+            })
+            .child(
+                text(page.label())
+                    .text_size(px(13.5))
+                    .text_color(if active { text_1() } else { text_1() })
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .flex_1(),
+            );
+
+        match count {
+            Some(n) if n > 0 => item
+                .child(text(n.to_string()).text_size(px(11.5)).text_color(text_3()))
+                .into_any_element(),
+            _ => item.into_any_element(),
+        }
     }
 
     fn scope_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -517,92 +840,149 @@ impl RootView {
             .count();
         let enabled = self.items.iter().filter(|item| item.enabled).count();
 
-        let mut card = div()
-            .size_full()
+        let mut list_card = div()
             .flex()
             .flex_col()
-            .bg(surface())
-            .rounded(px(8.))
-            .border_1()
-            .border_color(stroke());
-
-        card = card.child(self.header(cx));
-        card = card.child(self.toolbar(total, enabled, cx));
-
-        let mut body = div().flex_1().min_h_0().flex().flex_row();
-        let mut list = div()
-            .id("item-list")
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll();
-        if groups.is_empty() {
-            list = list.child(self.empty_state());
-        } else {
-            for (layer, entries) in groups {
-                if self.scope.has_types() && !entries.is_empty() {
-                    list = list.child(self.group_header(&layer, entries.len()));
-                }
-                for item in &entries {
-                    list = list.child(self.row(item, cx));
-                }
+            .rounded(px(8.))
+            .bg(layer())
+            .border_1()
+            .border_color(stroke())
+            .shadow_sm()
+            .child(self.list_head());
+
+        let mut rows: Vec<Row> = Vec::new();
+        for (layer, entries) in groups {
+            if self.scope.has_types() {
+                rows.push(Row::Header {
+                    layer: layer.clone(),
+                    count: entries.len(),
+                });
             }
+            rows.extend(entries.into_iter().map(Row::Item));
         }
-        body = body.child(list);
+        self.rows = rows;
+
+        if self.rows.is_empty() {
+            list_card = list_card.child(self.empty_state());
+        } else {
+            let sizes: Vec<Size<gpui_kit::Pixels>> = self
+                .rows
+                .iter()
+                .map(|row| {
+                    let height = match row {
+                        Row::Header { .. } => HEADER_HEIGHT,
+                        Row::Item(_) => ROW_HEIGHT,
+                    };
+                    size(px(0.), px(height))
+                })
+                .collect();
+
+            let list = v_virtual_list(
+                cx.entity(),
+                "item-list",
+                std::rc::Rc::new(sizes),
+                |this, range, _window, cx| {
+                    range
+                        .map(|index| this.render_row(index, cx))
+                        .collect::<Vec<AnyElement>>()
+                },
+            )
+            .track_scroll(&self.items_scroll);
+
+            list_card = list_card.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(scroll_overlay("items-scrollbar", &self.items_scroll)),
+            );
+        }
+
+        let mut body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .gap(px(14.))
+            .px(px(28.))
+            .pb(px(20.))
+            .child(list_card);
+
         if self.detail_visible {
             body = body.child(self.detail(cx));
         }
-        card = card.child(body);
-        card.into_any_element()
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(self.page_head(cx))
+            .child(self.chips_row(total, enabled, cx))
+            .when(self.scope.has_types(), |el| el.child(self.type_bar(cx)))
+            .child(body)
+            .into_any_element()
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn page_head(&self, cx: &mut Context<Self>) -> AnyElement {
         let scope = self.scope;
         let query = self.query.clone();
 
         div()
-            .h(px(80.))
-            .px(px(22.))
             .flex()
+            .flex_none()
             .items_center()
             .justify_between()
-            .gap(px(18.))
+            .gap(px(20.))
+            .px(px(28.))
+            .pt(px(16.))
+            .pb(px(14.))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .min_w_0()
                     .child(
                         text(Page::Scope(scope).label())
-                            .text_size(px(19.))
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_1()),
                     )
                     .child(
-                        text(Page::Scope(scope).desc())
-                            .text_size(px(12.))
-                            .text_color(text_2()),
+                        div()
+                            .mt(px(5.))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(text_2())
+                            .child(Page::Scope(scope).desc()),
                     ),
             )
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(8.))
                     .child(
                         div()
-                            .h(px(32.))
-                            .w(px(320.))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(7.))
+                            .h(px(32.))
+                            .w(px(340.))
                             .px(px(9.))
                             .rounded(px(4.))
                             .border_1()
                             .border_color(stroke())
-                            .bg(surface())
+                            .bg(layer_strong())
                             .child(
                                 Icon::new(IconName::Search)
-                                    .size(px(14.))
+                                    .size(px(15.))
                                     .text_color(text_3()),
                             )
                             .child(
@@ -610,142 +990,240 @@ impl RootView {
                                     .flex_1()
                                     .min_w_0()
                                     .child(Input::new(&query).appearance(false).cleanable(false)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(2.))
+                                    .border_1()
+                                    .border_color(stroke())
+                                    .text_size(px(10.))
+                                    .text_color(text_3())
+                                    .child("Ctrl K"),
                             ),
                     )
-                    .child(
-                        Button::new("rescan")
-                            .outline()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .label("重新扫描")
-                            .tooltip("重新读取注册表")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.variants = registry::scan_variants();
-                                this.reload(cx);
-                                this.toast = Some("已重新扫描注册表".to_string());
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("add")
-                            .primary()
-                            .small()
-                            .icon(IconName::Plus)
-                            .label("添加菜单项")
-                            .disabled(true)
-                            .tooltip("自定义项将在后续版本开放"),
-                    )
-                    .child(
-                        Button::new("detail")
-                            .ghost()
-                            .small()
-                            .icon(IconName::PanelRight)
-                            .tooltip("显示或隐藏详情面板")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.detail_visible = !this.detail_visible;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(button(
+                        "rescan",
+                        "重新扫描",
+                        IconName::RefreshCw,
+                        ButtonKind::Outline,
+                        cx.listener(|this, _, _, cx| {
+                            this.variants = registry::scan_variants();
+                            this.reload(cx);
+                            this.toast = Some("已重新扫描注册表".to_string());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        "add",
+                        "添加菜单项",
+                        IconName::Plus,
+                        ButtonKind::Accent,
+                        cx.listener(|this, _, _, cx| {
+                            this.toast = Some("自定义项将在后续版本开放".to_string());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(icon_button(
+                        "detail-toggle",
+                        IconName::PanelRight,
+                        self.detail_visible,
+                        cx.listener(|this, _, _, cx| {
+                            this.detail_visible = !this.detail_visible;
+                            cx.notify();
+                        }),
+                    )),
             )
             .into_any_element()
     }
 
-    fn toolbar(&mut self, total: usize, enabled: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn chips_row(&mut self, total: usize, enabled: usize, cx: &mut Context<Self>) -> AnyElement {
         let mut row = div()
-            .h(px(44.))
-            .px(px(22.))
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(6.))
-            .border_t_1()
-            .border_b_1()
-            .border_color(stroke_soft());
+            .px(px(28.))
+            .pb(px(10.));
 
         for filter in Filter::ALL {
             let active = self.filter == filter;
             row = row.child(
                 div()
-                    .id(filter.label())
-                    .h(px(24.))
-                    .px(px(10.))
-                    .rounded(px(12.))
+                    .id(SharedString::from(filter.label()))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
-                    .bg(if active {
-                        accent_soft()
-                    } else {
-                        rgba(0x00000000)
-                    })
+                    .h(px(26.))
+                    .px(px(11.))
+                    .rounded(px(13.))
+                    .border_1()
+                    .border_color(if active { accent_stroke() } else { stroke() })
+                    .bg(if active { accent_bg() } else { layer_strong() })
+                    .text_size(px(12.))
                     .text_color(if active { accent() } else { text_2() })
-                    .hover(|s| s.bg(if active { accent_soft() } else { hover() }))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(hover()).text_color(text_1())
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.filter = filter;
                         cx.notify();
                     }))
-                    .child(text(filter.label()).text_size(px(12.))),
+                    .child(filter.label()),
             );
         }
 
-        row = row.child(
-            div()
-                .mx(px(6.))
-                .text_size(px(11.5))
-                .text_color(text_3())
-                .child(format!("共 {total} 项 · {enabled} 项已启用")),
-        );
+        row = row
+            .child(div().flex_1())
+            .child(
+                text(format!("共 {total} 项"))
+                    .text_size(px(11.5))
+                    .text_color(text_3()),
+            )
+            .child(
+                div()
+                    .id("enable-all")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(text_2())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover()).text_color(text_1()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toast = Some("批量启用将在后续版本开放".to_string());
+                        cx.notify();
+                    }))
+                    .child("全部启用"),
+            )
+            .child(
+                div()
+                    .id("disable-all")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(text_2())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover()).text_color(text_1()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toast = Some("批量禁用将在后续版本开放".to_string());
+                        cx.notify();
+                    }))
+                    .child("全部禁用"),
+            );
 
-        if self.scope.has_types() {
-            row = row
-                .child(
-                    div()
-                        .ml(px(4.))
-                        .text_size(px(11.5))
-                        .text_color(text_3())
-                        .child("文件类型"),
-                )
-                .child(self.type_picker(cx));
-        }
-
+        let _ = enabled;
         row.into_any_element()
     }
 
-    fn type_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn type_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let current = self
             .current_variant()
             .map(|v| format!("{} {}", v.ext, v.label))
-            .unwrap_or_else(|| "选择格式".to_string());
+            .unwrap_or_else(|| "所有文件".to_string());
+        let formats = self.variants.len();
+        let meta = format!("{formats} 种");
         let open = self.picker_open;
 
         let trigger = div()
             .id("type-trigger")
-            .h(px(24.))
-            .px(px(8.))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .w(px(268.))
+            .px(px(10.))
             .rounded(px(4.))
             .border_1()
             .border_color(if open { accent() } else { stroke() })
-            .bg(surface())
-            .hover(|s| s.bg(hover()))
-            .flex()
-            .items_center()
-            .gap(px(6.))
+            .bg(layer_strong())
             .cursor_pointer()
+            .hover(|s| s.bg(hover()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.picker_open = !this.picker_open;
                 cx.notify();
             }))
-            .child(text(current).text_size(px(12.)).text_color(text_1()))
+            .child(Icon::new(IconName::File).size(px(15.)).text_color(text_2()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(text_1())
+                    .child(current),
+            )
+            .child(text(meta).text_size(px(11.)).text_color(text_3()))
             .child(
                 Icon::new(IconName::ChevronDown)
-                    .size(px(12.))
+                    .size(px(13.))
                     .text_color(text_3()),
             );
 
         let mut wrap = div().relative().child(trigger);
         if open {
-            wrap = wrap.child(self.picker_panel(cx));
+            wrap = wrap.child(gpui_kit::deferred(self.picker_panel(cx)).with_priority(20));
         }
-        wrap.into_any_element()
+
+        let mut quick = div().flex().items_center().gap(px(6.));
+        for ext in [".txt", ".jpg", ".zip", ".pdf", ".mp4"] {
+            let active = self.variant.as_deref() == Some(ext);
+            let ext_owned: &'static str = ext;
+            quick = quick.child(
+                div()
+                    .id(ext)
+                    .flex()
+                    .items_center()
+                    .h(px(24.))
+                    .px(px(9.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if active { accent_stroke() } else { stroke() })
+                    .bg(if active { accent_bg() } else { layer_strong() })
+                    .text_size(px(11.5))
+                    .text_color(if active { accent() } else { text_2() })
+                    .cursor_pointer()
+                    .hover(move |s| if active { s } else { s.bg(hover()) })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.variant = Some(ext_owned.to_string());
+                        this.picker_open = false;
+                        this.selected = None;
+                        this.reload(cx);
+                    }))
+                    .child(ext_owned),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .px(px(28.))
+            .pb(px(10.))
+            .child(
+                text("文件类型")
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(text_3()),
+            )
+            .child(wrap)
+            .child(quick)
+            .child(div().flex_1())
+            .child(
+                text(format!("共 {} 项", self.items.len()))
+                    .text_size(px(11.))
+                    .text_color(text_3()),
+            )
+            .into_any_element()
     }
 
     fn picker_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -755,127 +1233,67 @@ impl RootView {
             .value()
             .to_string()
             .to_lowercase();
-        let mut shown = 0usize;
-        let cap = 160usize;
 
-        let mut list = div()
-            .id("picker-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .p(px(4.));
-
-        let mut last_category = "";
-        for variant in self.variants.clone() {
-            if shown >= cap {
-                break;
-            }
+        let mut rows: Vec<Option<Variant>> = vec![None];
+        for variant in self.variants.iter() {
             let matched = needle.is_empty()
                 || variant.ext.to_lowercase().contains(&needle)
                 || variant.label.to_lowercase().contains(&needle);
-            if !matched {
-                continue;
+            if matched {
+                rows.push(Some(variant.clone()));
             }
-            if variant.category != last_category {
-                last_category = variant.category;
-                list = list.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(6.))
-                        .pb(px(3.))
-                        .text_size(px(11.))
-                        .text_color(text_3())
-                        .child(variant.category),
-                );
-            }
-            let active = self.variant.as_deref() == Some(variant.ext.as_str());
-            let ext = variant.ext.clone();
-            list = list.child(
-                div()
-                    .id(format!("pick-{}", variant.ext))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .bg(if active {
-                        accent_soft()
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .hover(|s| s.bg(hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.variant = Some(ext.clone());
-                        this.picker_open = false;
-                        this.selected = None;
-                        this.reload(cx);
-                    }))
-                    .child(
-                        text(variant.ext.clone())
-                            .text_size(px(12.))
-                            .text_color(accent())
-                            .w(px(64.)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(if active { accent() } else { text_1() })
-                            .child(variant.label.clone()),
-                    )
-                    .child(
-                        text(variant.progid.clone())
-                            .text_size(px(10.5))
-                            .text_color(text_3()),
-                    ),
-            );
-            shown += 1;
         }
+        self.picker_rows = rows;
 
-        if shown == 0 {
-            list = list.child(
-                div()
-                    .p(px(16.))
-                    .text_size(px(12.))
-                    .text_color(text_3())
-                    .child("没有匹配的扩展名"),
-            );
-        }
+        let sizes: Vec<Size<gpui_kit::Pixels>> = self
+            .picker_rows
+            .iter()
+            .map(|_| size(px(0.), px(30.)))
+            .collect();
+
+        let list = v_virtual_list(
+            cx.entity(),
+            "picker-list",
+            std::rc::Rc::new(sizes),
+            |this, range, _window, cx| {
+                range
+                    .map(|index| this.render_picker_row(index, cx))
+                    .collect::<Vec<AnyElement>>()
+            },
+        )
+        .track_scroll(&self.picker_scroll);
 
         div()
+            .id("type-picker-panel")
+            .occlude()
             .absolute()
-            .top(px(30.))
+            .top(px(34.))
             .left(px(0.))
             .w(px(420.))
-            .h(px(340.))
+            .h(px(360.))
+            .flex()
+            .flex_col()
             .rounded(px(6.))
-            .bg(surface())
+            .bg(rgba(0xFCFCFDFF))
             .border_1()
             .border_color(stroke())
             .shadow_lg()
-            .flex()
-            .flex_col()
             .p(px(6.))
             .child(
                 div()
-                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(32.))
                     .px(px(8.))
                     .mb(px(4.))
                     .rounded(px(4.))
                     .border_1()
                     .border_color(stroke())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
+                    .bg(layer())
                     .child(
                         Icon::new(IconName::Search)
-                            .size(px(13.))
+                            .size(px(14.))
                             .text_color(text_3()),
                     )
                     .child(
@@ -886,146 +1304,328 @@ impl RootView {
                         ),
                     ),
             )
-            .child(list)
             .child(
                 div()
-                    .px(px(8.))
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(scroll_overlay("picker-scrollbar", &self.picker_scroll)),
+            )
+            .child(
+                div()
+                    .px(px(10.))
                     .pt(px(4.))
                     .text_size(px(10.5))
                     .text_color(text_3())
-                    .child(format!("共 {} 种格式，输入以筛选", self.variants.len())),
+                    .child(format!(
+                        "共 {} 种格式，输入以筛选",
+                        self.picker_rows.len().saturating_sub(1)
+                    )),
             )
             .into_any_element()
     }
 
-    fn group_header(&self, layer: &Layer, count: usize) -> AnyElement {
+    fn render_picker_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.picker_rows.get(index) else {
+            return div().into_any_element();
+        };
+
+        let Some(variant) = row.clone() else {
+            return div()
+                .id("pick-all")
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(4.))
+                .bg(if self.variant.is_none() {
+                    selected_bg()
+                } else {
+                    transparent()
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(hover()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.variant = None;
+                    this.picker_open = false;
+                    this.selected = None;
+                    this.reload(cx);
+                }))
+                .child(
+                    div()
+                        .w(px(70.))
+                        .text_size(px(12.))
+                        .text_color(accent())
+                        .child("全部"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.5))
+                        .text_color(text_1())
+                        .child("所有文件"),
+                )
+                .into_any_element();
+        };
+
+        let active = self.variant.as_deref() == Some(variant.ext.as_str());
+        let ext = variant.ext.clone();
+
         div()
-            .px(px(14.))
-            .pt(px(12.))
-            .pb(px(6.))
+            .id(format!("pick-{}", variant.ext))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .bg(rgba(0xF8F8F8FF))
+            .gap(px(10.))
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(4.))
+            .bg(if active { selected_bg() } else { transparent() })
+            .cursor_pointer()
+            .hover(move |s| if active { s } else { s.bg(hover()) })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.variant = Some(ext.clone());
+                this.picker_open = false;
+                this.selected = None;
+                this.reload(cx);
+            }))
             .child(
-                text(layer.title())
-                    .text_size(px(11.5))
-                    .text_color(text_2())
-                    .font_weight(FontWeight::MEDIUM),
+                div()
+                    .w(px(70.))
+                    .text_size(px(12.))
+                    .text_color(accent())
+                    .child(variant.ext.clone()),
             )
             .child(
-                text(layer.registry_hint())
-                    .text_size(px(10.5))
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(text_1())
+                    .child(variant.label.clone()),
+            )
+            .child(
+                text(variant.category)
+                    .text_size(px(11.))
                     .text_color(text_3()),
             )
+            .into_any_element()
+    }
+
+    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        match &self.rows[index] {
+            Row::Header { layer, count } => self.group_head(layer, *count),
+            Row::Item(item) => self.row(item, cx),
+        }
+    }
+
+    fn list_head(&self) -> AnyElement {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .h(px(34.))
+            .px(px(14.))
+            .bg(layer_sunken())
+            .border_b_1()
+            .border_color(stroke())
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(text_3())
+            .child(div().w(px(20.)))
+            .child(div().flex_1().child("名称"))
+            .child(div().w(px(84.)).child("来源"))
+            .child(div().w(px(74.)).flex().justify_end().child("状态"))
+            .into_any_element()
+    }
+
+    fn group_head(&self, layer: &Layer, count: usize) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(7.))
+            .bg(layer_sunken())
+            .border_b_1()
+            .border_color(stroke())
             .child(
-                div().flex_1().child(
-                    text(format!("{count} 项"))
-                        .text_size(px(10.5))
-                        .text_color(text_3()),
-                ),
+                text(layer.title())
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_2()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(text_3())
+                    .child(layer.registry_hint()),
+            )
+            .child(
+                text(format!("{count} 项"))
+                    .text_size(px(10.5))
+                    .text_color(text_3()),
             )
             .into_any_element()
     }
 
     fn row(&self, item: &MenuEntry, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_deref() == Some(item.id.as_str());
-        let (fg, bg) = source_colors(item.kind);
-        let id_click = item.id.clone();
+        let id_select = item.id.clone();
         let id_toggle = item.id.clone();
-        let initial = item
-            .name
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
         let enabled = item.enabled;
         let locked = item.locked;
+        let subtitle = format!("{} · {}", brand_of(item), item.location.display());
+
+        let checkbox = div()
+            .id(format!("cb-{}", item.id))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if enabled { accent() } else { stroke_control() })
+            .bg(if enabled { accent() } else { layer_strong() })
+            .cursor_pointer()
+            .when(locked, |el| el.opacity(0.5))
+            .when(enabled, |el| {
+                el.child(
+                    Icon::new(IconName::Check)
+                        .size(px(12.))
+                        .text_color(rgba(0xFFFFFFFF)),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle(&id_toggle, cx);
+            }));
 
         div()
             .id(item.id.clone())
-            .h(px(38.))
-            .px(px(14.))
+            .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(12.))
+            .min_h(px(56.))
+            .px(px(14.))
+            .py(px(8.))
             .border_b_1()
-            .border_color(stroke_soft())
-            .bg(if selected { accent_soft() } else { surface() })
-            .hover(|s| s.bg(if selected { accent_soft() } else { hover() }))
+            .border_color(stroke())
+            .bg(if selected {
+                selected_bg()
+            } else {
+                transparent()
+            })
             .cursor_pointer()
+            .hover(move |s| if selected { s } else { s.bg(hover()) })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(id_click.clone());
+                this.selected = Some(id_select.clone());
                 cx.notify();
             }))
-            .child(
-                div()
-                    .size(px(22.))
-                    .rounded(px(6.))
-                    .bg(if enabled { accent_soft() } else { hover() })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        text(initial)
-                            .text_size(px(10.5))
-                            .text_color(if enabled { accent() } else { text_3() })
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
-            )
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .w(px(2.))
+                        .bg(accent()),
+                )
+            })
+            .child(div().w(px(20.)).flex().justify_center().child(checkbox))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(1.))
+                    .items_center()
+                    .gap(px(10.))
+                    .child(app_tile(&item.name, item.kind, 28., 12.5))
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .text_color(if enabled { text_1() } else { text_3() })
-                            .child(item.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(10.5))
-                            .text_color(text_3())
-                            .child(item.location.display()),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if enabled { text_1() } else { text_3() })
+                                            .child(item.name.clone()),
+                                    )
+                                    .when(locked, |el| {
+                                        el.child(
+                                            Icon::new(IconName::Lock)
+                                                .size(px(13.))
+                                                .text_color(text_3()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family("Consolas")
+                                    .text_size(px(11.))
+                                    .text_color(text_3())
+                                    .child(subtitle),
+                            ),
                     ),
             )
-            .child(pill(item.kind.label(), fg, bg))
-            .when(item.submenu, |el| {
-                el.child(pill("子菜单", text_2(), hover()))
-            })
-            .when(item.extended, |el| {
-                el.child(pill("Shift", text_2(), hover()))
-            })
             .child(
                 div()
-                    .id(format!("sw-{}", id_toggle))
-                    .w(px(38.))
-                    .h(px(20.))
-                    .rounded(px(10.))
-                    .bg(if enabled { accent() } else { track_off() })
+                    .w(px(84.))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
-                    .px(px(3.))
-                    .when(enabled, |el| el.justify_end())
-                    .when(!enabled, |el| el.justify_start())
-                    .when(locked, |el| el.opacity(0.45))
-                    .child(div().size(px(14.)).rounded(px(7.)).bg(surface()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle(&id_toggle, cx);
-                    })),
+                    .child(source_tag(item.kind)),
             )
             .child(
-                text(if enabled { "已启用" } else { "已禁用" })
-                    .w(px(46.))
-                    .text_size(px(11.))
-                    .text_color(if enabled { text_2() } else { text_3() }),
+                div()
+                    .w(px(74.))
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(12.))
+                    .text_color(if locked {
+                        text_3()
+                    } else if enabled {
+                        success()
+                    } else {
+                        text_3()
+                    })
+                    .child(dot(if locked {
+                        text_3()
+                    } else if enabled {
+                        success()
+                    } else {
+                        rgba(0x8A8A8A80)
+                    }))
+                    .child(if locked {
+                        "受保护"
+                    } else if enabled {
+                        "已启用"
+                    } else {
+                        "已禁用"
+                    }),
             )
             .into_any_element()
     }
@@ -1035,7 +1635,7 @@ impl RootView {
         let title = if note.is_some() {
             "本场景尚未接入数据"
         } else {
-            "没有匹配的菜单项"
+            "没有找到匹配的菜单项"
         };
 
         div()
@@ -1043,8 +1643,13 @@ impl RootView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(6.))
-            .h(px(220.))
+            .gap(px(8.))
+            .py(px(60.))
+            .child(
+                Icon::new(IconName::Search)
+                    .size(px(28.))
+                    .text_color(text_3()),
+            )
             .child(text(title).text_size(px(13.)).text_color(text_2()))
             .when_some(note, |el, note| {
                 el.child(text(note).text_size(px(11.5)).text_color(text_3()))
@@ -1054,139 +1659,342 @@ impl RootView {
 
     fn detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut panel = div()
-            .w(px(300.))
-            .h_full()
+            .id("detail-panel")
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(stroke_soft())
-            .bg(rgba(0xFAFAFAFF))
-            .p(px(14.))
-            .gap(px(10.));
-
-        panel = panel.child(
-            text("菜单项详情")
-                .text_size(px(12.))
-                .text_color(text_2())
-                .font_weight(FontWeight::MEDIUM),
-        );
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(8.))
+            .bg(layer())
+            .border_1()
+            .border_color(stroke())
+            .shadow_sm();
 
         match self.selected_item() {
             None => {
-                panel = panel.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            text("选择左侧任意菜单项查看注册表位置与启动命令")
-                                .text_size(px(11.5))
-                                .text_color(text_3()),
-                        )
-                        .child(self.detail_field("注册表根路径", self.scope.root_path())),
-                );
-            }
-            Some(item) => {
-                let (fg, bg) = source_colors(item.kind);
+                let enabled = self.items.iter().filter(|item| item.enabled).count();
+                let total = self.items.len();
+                let third = self
+                    .items
+                    .iter()
+                    .filter(|item| item.kind == Source::ThirdParty)
+                    .count();
+                let locked = self.items.iter().filter(|item| item.locked).count();
+
+                let mut preview = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .bg(layer_strong())
+                    .border_1()
+                    .border_color(stroke());
+
+                for item in self.items.iter().take(7) {
+                    preview = preview.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(4.))
+                            .child(app_tile(&item.name, item.kind, 18., 9.5))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(if item.enabled { text_1() } else { text_3() })
+                                    .child(item.name.clone()),
+                            )
+                            .when(!item.enabled, |el| {
+                                el.child(text("已隐藏").text_size(px(10.)).text_color(text_3()))
+                            }),
+                    );
+                }
+
                 panel = panel
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(12.))
+                            .child(app_tile(
+                                Page::Scope(self.scope).label(),
+                                Source::System,
+                                42.,
+                                17.,
+                            ))
                             .child(
-                                text(item.name.clone())
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(pill(item.kind.label(), fg, bg)),
+                                div()
+                                    .min_w_0()
+                                    .child(
+                                        text(Page::Scope(self.scope).label())
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(text_1()),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(2.))
+                                            .text_size(px(11.5))
+                                            .text_color(text_3())
+                                            .child(format!(
+                                                "{total} 个菜单项 · {enabled} 个已启用"
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(text("菜单预览").text_size(px(10.5)).text_color(text_3()))
+                    .child(preview)
+                    .child(self.detail_field("注册表根路径", self.scope.root_path()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .py(px(2.))
+                            .child(text("第三方项").text_size(px(11.5)).text_color(text_2()))
+                            .child(
+                                text(format!("{third} 个"))
+                                    .text_size(px(11.5))
+                                    .text_color(text_1()),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .child(pill(
-                                if item.enabled {
-                                    "已启用"
-                                } else {
-                                    "已禁用"
-                                },
-                                if item.enabled {
-                                    rgba(0x2C6B4FFF)
-                                } else {
-                                    text_3()
-                                },
-                                if item.enabled {
-                                    rgba(0xE3F3EAFF)
-                                } else {
-                                    hover()
-                                },
-                            ))
-                            .when(item.locked, |el| el.child(pill("只读", text_3(), hover())))
-                            .when(item.extended, |el| {
-                                el.child(pill("Shift 扩展项", text_2(), hover()))
-                            }),
+                            .justify_between()
+                            .py(px(2.))
+                            .child(text("受保护项").text_size(px(11.5)).text_color(text_2()))
+                            .child(
+                                text(format!("{locked} 个"))
+                                    .text_size(px(11.5))
+                                    .text_color(text_1()),
+                            ),
                     )
-                    .child(self.detail_field("登记位置", &item.location.display()))
-                    .when_some(item.command.clone(), |el, command| {
-                        el.child(self.detail_field("启动命令", &command))
-                    })
-                    .when_some(item.note.clone(), |el, note| {
-                        el.child(self.detail_field("备注", &note))
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .p(px(10.))
+                            .rounded(px(6.))
+                            .bg(warn_bg())
+                            .border_1()
+                            .border_color(rgba(0x9D5D0033))
+                            .child(Icon::new(IconName::Info).size(px(14.)).text_color(warn()))
+                            .child(div().flex_1().text_size(px(11.)).text_color(warn()).child(
+                                "禁用只写入 LegacyDisable，不删除任何注册表键，随时可以恢复。",
+                            )),
+                    )
                     .child(
                         div()
                             .flex()
                             .gap(px(8.))
-                            .pt(px(4.))
-                            .child(
-                                Button::new("toggle-item")
-                                    .outline()
-                                    .small()
-                                    .icon(if item.enabled {
-                                        IconName::CircleX
-                                    } else {
-                                        IconName::CircleCheck
-                                    })
-                                    .label(if item.enabled {
-                                        "禁用此项"
-                                    } else {
-                                        "启用此项"
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle(&item.id, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("copy-path")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Copy)
-                                    .label("复制路径")
-                                    .on_click(cx.listener({
-                                        let path = item.location.display();
-                                        move |this, _, _, cx| {
-                                            cx.write_to_clipboard(
-                                                gpui_kit::ClipboardItem::new_string(path.clone()),
-                                            );
-                                            this.toast = Some("路径已复制".to_string());
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
+                            .child(button(
+                                "open-regedit",
+                                "打开注册表位置",
+                                IconName::ExternalLink,
+                                ButtonKind::Subtle,
+                                cx.listener(|this, _, _, cx| {
+                                    this.toast = Some("打开注册表位置将在后续版本接入".to_string());
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(button(
+                                "backup",
+                                "备份场景",
+                                IconName::ScanLine,
+                                ButtonKind::Subtle,
+                                cx.listener(|this, _, _, cx| {
+                                    this.toast = Some("备份功能将在后续版本接入".to_string());
+                                    cx.notify();
+                                }),
+                            )),
                     );
+            }
+            Some(item) => {
+                let (fg, bg, border) = tag_colors(item.kind);
+                panel = panel
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(app_tile(&item.name, item.kind, 42., 17.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(text_1())
+                                            .child(item.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(2.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .px(px(6.))
+                                                    .rounded(px(3.))
+                                                    .bg(bg)
+                                                    .border_1()
+                                                    .border_color(border)
+                                                    .text_size(px(10.5))
+                                                    .text_color(fg)
+                                                    .child(item.kind.label()),
+                                            )
+                                            .child(
+                                                text(if item.enabled {
+                                                    "已启用"
+                                                } else {
+                                                    "已禁用"
+                                                })
+                                                .text_size(px(11.))
+                                                .text_color(if item.enabled {
+                                                    success()
+                                                } else {
+                                                    text_3()
+                                                }),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .p(px(10.))
+                            .rounded(px(6.))
+                            .bg(layer_sunken())
+                            .border_1()
+                            .border_color(stroke())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        text("在右键菜单中显示")
+                                            .text_size(px(13.))
+                                            .text_color(text_1()),
+                                    )
+                                    .child(
+                                        text(if item.locked {
+                                            "受保护项，本版本只读"
+                                        } else {
+                                            "写入或移除 LegacyDisable"
+                                        })
+                                        .text_size(px(11.))
+                                        .text_color(text_3()),
+                                    ),
+                            )
+                            .child({
+                                let id = item.id.clone();
+                                let enabled = item.enabled;
+                                div()
+                                    .id(format!("sw-{}", id))
+                                    .flex()
+                                    .items_center()
+                                    .w(px(40.))
+                                    .h(px(20.))
+                                    .px(px(3.))
+                                    .rounded(px(10.))
+                                    .bg(if enabled { accent() } else { rgba(0x0000004D) })
+                                    .cursor_pointer()
+                                    .when(enabled, |el| el.justify_end())
+                                    .when(!enabled, |el| el.justify_start())
+                                    .when(item.locked, |el| el.opacity(0.45))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle(&id, cx);
+                                    }))
+                                    .child(div().size(px(14.)).rounded(px(7.)).bg(rgba(0xFFFFFFFF)))
+                            }),
+                    )
+                    .child(self.detail_field("登记位置", &item.location.display()));
+
+                if let Some(command) = item.command.clone() {
+                    panel = panel.child(self.detail_field("启动命令", &command));
+                }
+                if let Some(note) = item.note.clone() {
+                    panel = panel.child(self.detail_field("备注", &note));
+                }
+
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(button(
+                            "toggle-item",
+                            if item.enabled {
+                                "禁用此项"
+                            } else {
+                                "启用此项"
+                            },
+                            if item.enabled {
+                                IconName::CircleX
+                            } else {
+                                IconName::CircleCheck
+                            },
+                            ButtonKind::Outline,
+                            cx.listener(move |this, _, _, cx| this.toggle(&item.id, cx)),
+                        ))
+                        .child({
+                            let path = item.location.display();
+                            button(
+                                "copy-path",
+                                "复制路径",
+                                IconName::Copy,
+                                ButtonKind::Subtle,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                                    this.toast = Some("路径已复制".to_string());
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                );
             }
         }
 
-        panel.into_any_element()
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(336.))
+            .min_h_0()
+            .rounded(px(8.))
+            .bg(layer())
+            .border_1()
+            .border_color(stroke())
+            .shadow_sm()
+            .child(panel)
+            .child(scroll_overlay("detail-scrollbar", &self.detail_scroll))
+            .into_any_element()
     }
 
     fn detail_field(&self, label: &str, value: &str) -> AnyElement {
         div()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(4.))
             .child(
                 text(label.to_string())
                     .text_size(px(10.5))
@@ -1194,12 +2002,12 @@ impl RootView {
             )
             .child(
                 div()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .px(px(9.))
+                    .py(px(7.))
                     .rounded(px(4.))
-                    .bg(surface())
+                    .bg(layer_strong())
                     .border_1()
-                    .border_color(stroke_soft())
+                    .border_color(stroke())
                     .text_size(px(11.))
                     .text_color(text_1())
                     .child(value.to_string()),
@@ -1209,36 +2017,49 @@ impl RootView {
 
     fn pending_page(&self, page: Page, _cx: &mut Context<Self>) -> AnyElement {
         div()
-            .size_full()
             .flex()
             .flex_col()
-            .bg(surface())
-            .rounded(px(8.))
-            .border_1()
-            .border_color(stroke())
+            .flex_1()
+            .min_h_0()
             .child(
                 div()
-                    .h(px(80.))
-                    .px(px(22.))
                     .flex()
                     .flex_col()
-                    .justify_center()
-                    .gap(px(2.))
+                    .flex_none()
+                    .px(px(28.))
+                    .pt(px(16.))
+                    .pb(px(14.))
                     .child(
                         text(page.label())
-                            .text_size(px(19.))
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_1()),
                     )
-                    .child(text(page.desc()).text_size(px(12.)).text_color(text_2())),
+                    .child(
+                        div()
+                            .mt(px(5.))
+                            .text_size(px(12.5))
+                            .text_color(text_2())
+                            .child(page.desc()),
+                    ),
             )
             .child(
                 div()
-                    .flex_1()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .mb(px(20.))
+                    .mx(px(28.))
+                    .rounded(px(8.))
+                    .bg(layer())
+                    .border_1()
+                    .border_color(stroke())
+                    .shadow_sm()
                     .items_center()
                     .justify_center()
-                    .gap(px(6.))
+                    .gap(px(8.))
+                    .child(Icon::new(page.icon()).size(px(28.)).text_color(text_3()))
                     .child(
                         text("这一页还没有接入功能")
                             .text_size(px(13.))
@@ -1249,6 +2070,47 @@ impl RootView {
                             .text_size(px(11.5))
                             .text_color(text_3()),
                     ),
+            )
+            .into_any_element()
+    }
+
+    fn status_bar(&self) -> AnyElement {
+        let enabled = self.items.iter().filter(|item| item.enabled).count();
+        let disabled = self.items.len() - enabled;
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(32.))
+            .px(px(18.))
+            .border_t_1()
+            .border_color(stroke())
+            .text_size(px(11.5))
+            .text_color(text_3())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(Page::Scope(self.scope).label())
+                    .child("·")
+                    .child(format!("启用 {enabled}"))
+                    .child("·")
+                    .child(format!("禁用 {disabled}")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(IconName::ShieldAlert)
+                            .size(px(13.))
+                            .text_color(text_3()),
+                    )
+                    .child("写保护关闭 · 刚刚扫描"),
             )
             .into_any_element()
     }
