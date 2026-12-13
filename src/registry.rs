@@ -648,12 +648,12 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
         });
     }
 
-    for progid in open_with_progids(&ext_dotted) {
+    for (progid, machine) in open_with_progids(&ext_dotted) {
         if seen.iter().any(|name| name == &progid) {
             continue;
         }
         seen.push(progid.clone());
-        let command = progid_command(&progid);
+        let command = progid_command(&progid, machine);
         items.push(MenuEntry {
             id: format!("OpenWith::ProgID::{ext_dotted}::{progid}"),
             scope: Scope::OpenWith,
@@ -667,7 +667,7 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
             locked: false,
             command,
             location: Location::Registry {
-                machine: false,
+                machine,
                 path: format!("{CLASSES}\\{ext_dotted}\\OpenWithProgids"),
             },
             raw_verb: Some(progid),
@@ -721,18 +721,18 @@ pub fn scan_openwith_all() -> Vec<MenuEntry> {
             let mut sources = sources;
             let rest: Vec<(String, String)> = sources.split_off(1);
             let primary = sources.first().cloned();
-            if let Some((path, value)) = primary.clone() {
-                entry.location = Location::Registry {
-                    machine: false,
-                    path,
-                };
+            if let Some((source, value)) = primary.clone() {
+                let (machine, path) = decode_source(&source);
+                entry.location = Location::Registry { machine, path };
                 entry.raw_verb = Some(value);
             }
-            let disabled = primary
+            let all_sources: Vec<(String, String)> = primary
                 .iter()
                 .cloned()
                 .chain(rest.iter().cloned())
-                .any(|source| hidden.contains(&source));
+                .collect();
+            let disabled =
+                !all_sources.is_empty() && all_sources.iter().all(|source| hidden.contains(source));
             if disabled {
                 entry.enabled = false;
             }
@@ -793,23 +793,24 @@ fn hidden_open_with_entries(list_path: &str) -> Vec<(String, String, String, Str
     hidden
 }
 
-fn open_with_progids(ext_dotted: &str) -> Vec<String> {
-    let mut progids = Vec::new();
+fn open_with_progids(ext_dotted: &str) -> Vec<(String, bool)> {
+    let mut progids: Vec<(String, bool)> = Vec::new();
     for machine in [false, true] {
         let path = format!("{CLASSES}\\{ext_dotted}\\OpenWithProgids");
         if let Some(key) = open_read(machine, &path) {
             for name in key.enum_values().flatten().map(|(name, _)| name) {
-                if !name.is_empty() && !progids.iter().any(|existing| existing == &name) {
-                    progids.push(name);
+                if name.is_empty() || progids.iter().any(|(existing, _)| existing == &name) {
+                    continue;
                 }
+                progids.push((name, machine));
             }
         }
     }
     progids
 }
 
-fn progid_command(progid: &str) -> Option<String> {
-    for machine in [false, true] {
+fn progid_command(progid: &str, preferred: bool) -> Option<String> {
+    for machine in [preferred, !preferred] {
         let path = format!("{CLASSES}\\{progid}\\shell\\open\\command");
         if let Some(key) = open_read(machine, &path) {
             if let Some(command) = read_string(&key, "") {
@@ -872,6 +873,21 @@ pub fn count_scope(scope: Scope) -> usize {
 
 const BACKUP_ROOT: &str = "Software\\ContextMenuManager\\Backups";
 
+fn encode_source(machine: bool, path: &str) -> String {
+    if machine {
+        format!("HKLM|{path}")
+    } else {
+        path.to_string()
+    }
+}
+
+fn decode_source(source: &str) -> (bool, String) {
+    match source.strip_prefix("HKLM|") {
+        Some(path) => (true, path.to_string()),
+        None => (false, source.to_string()),
+    }
+}
+
 fn backup_key_name(id: &str) -> String {
     id.chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
@@ -923,18 +939,20 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
         anyhow::bail!("打开方式条目必须登记在注册表");
     };
     let value = entry.raw_verb.clone().context("打开方式条目缺少值名")?;
-    let mut sources: Vec<(String, String)> = vec![(path.clone(), value)];
+    let machine = matches!(&entry.location, Location::Registry { machine: true, .. });
+    let mut sources: Vec<(String, String)> = vec![(encode_source(machine, path), value)];
     sources.extend(entry.related.iter().cloned());
 
     if enabled {
-        for (source_path, source_value) in &sources {
-            let Some(name) = find_backup(source_path, source_value) else {
+        for (source, source_value) in &sources {
+            let Some(name) = find_backup(source, source_value) else {
                 continue;
             };
+            let (source_machine, source_path) = decode_source(source);
             let backup_path = format!("{BACKUP_ROOT}\\{name}");
             let backup = open_read(false, &backup_path).context("读取备份失败")?;
             let data = read_string(&backup, "data").unwrap_or_default();
-            open_write(false, source_path)?
+            open_write(source_machine, &source_path)?
                 .set_value(source_value, &data)
                 .context("恢复候补程序失败")?;
             let _ = hkcu().delete_subkey_all(backup_path);
@@ -943,12 +961,19 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
     }
 
     let mut changed = 0usize;
-    for (index, (source_path, source_value)) in sources.iter().enumerate() {
-        let Ok(target) = open_write(false, source_path) else {
+    let mut failed = 0usize;
+    let mut needs_admin = false;
+    for (index, (source, source_value)) in sources.iter().enumerate() {
+        let (source_machine, source_path) = decode_source(source);
+        let Ok(target) = open_write(source_machine, &source_path) else {
+            failed += 1;
+            needs_admin |= source_machine;
             continue;
         };
         let data = read_string(&target, source_value).unwrap_or_default();
         if target.delete_value(source_value).is_err() {
+            failed += 1;
+            needs_admin |= source_machine;
             continue;
         }
         changed += 1;
@@ -957,7 +982,7 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
             .create_subkey(&backup_path)
             .context("写入备份失败")?
             .0;
-        backup.set_value("path", source_path)?;
+        backup.set_value("path", source)?;
         backup.set_value("value", source_value)?;
         backup.set_value("data", &data)?;
         backup.set_value("id", &entry.id)?;
@@ -965,7 +990,18 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
     }
 
     if changed == 0 {
-        anyhow::bail!("没有可改写的登记位置，可能被系统保护");
+        if needs_admin {
+            anyhow::bail!("条目登记在 HKLM，需要以管理员身份运行才能改写");
+        }
+        anyhow::bail!("没有可改写的登记位置，可能已被移除或受系统保护");
+    }
+    if failed > 0 {
+        let reason = if needs_admin {
+            "需要管理员权限"
+        } else {
+            "没有写入权限"
+        };
+        anyhow::bail!("已处理 {changed} 项，另有 {failed} 项{reason}，未生效");
     }
     Ok(())
 }
