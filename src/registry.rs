@@ -463,7 +463,9 @@ pub fn scan_scope(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
         },
         Scope::SendTo => items.extend(scan_shortcut_dir(sendto_dir(), scope)),
         Scope::WinX => items.extend(scan_winx()),
-        Scope::New | Scope::Win11 | Scope::Custom => {}
+        Scope::New => items.extend(scan_new_menu()),
+        Scope::Win11 => items.extend(scan_win11_menu()),
+        Scope::Custom => {}
     }
 
     items
@@ -687,6 +689,167 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
     items
 }
 
+const TREE_BACKUP: &str = "Software\\ContextMenuManager\\TreeBackups";
+
+// 递归复制一个注册表子树，用于删除前的完整备份。
+fn copy_tree(src: &RegKey, dst: &RegKey) -> Result<()> {
+    for (name, value) in src.enum_values().flatten() {
+        dst.set_raw_value(&name, &value)?;
+    }
+    for name in src.enum_keys().flatten() {
+        let Ok(child) = src.open_subkey_with_flags(&name, KEY_READ) else {
+            continue;
+        };
+        let target = dst.create_subkey(&name)?.0;
+        copy_tree(&child, &target)?;
+    }
+    Ok(())
+}
+
+fn backup_tree(machine: bool, path: &str, id: &str) -> Result<()> {
+    let source = open_read(machine, path).context("读取待备份的注册表键失败")?;
+    let store = hkcu()
+        .create_subkey(&format!("{TREE_BACKUP}\\{}", backup_key_name(id)))?
+        .0;
+    copy_tree(&source, &store)
+}
+
+fn restore_tree(machine: bool, path: &str, id: &str) -> Result<()> {
+    let store = open_read(false, &format!("{TREE_BACKUP}\\{}", backup_key_name(id)))
+        .context("没有找到备份")?;
+    let base = if machine { hklm() } else { hkcu() };
+    let target = base.create_subkey(path)?.0;
+    copy_tree(&store, &target)?;
+    let _ = hkcu().delete_subkey_all(format!("{TREE_BACKUP}\\{id}"));
+    Ok(())
+}
+
+fn tree_backed_up(id: &str) -> bool {
+    open_read(false, &format!("{TREE_BACKUP}\\{}", backup_key_name(id))).is_some()
+}
+
+/// 扫描「新建」子菜单：凡是带 ShellNew 的扩展名都算一条。
+pub fn scan_new_menu() -> Vec<MenuEntry> {
+    let mut items = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+
+    for machine in [false, true] {
+        let Some(root) = open_read(machine, CLASSES) else {
+            continue;
+        };
+        for name in root.enum_keys().flatten() {
+            if !name.starts_with('.') || seen.iter().any(|ext| ext == &name) {
+                continue;
+            }
+            let path = format!("{CLASSES}\\{name}\\ShellNew");
+            let Some(key) = open_read(machine, &path) else {
+                continue;
+            };
+            seen.push(name.clone());
+
+            let disabled = has_value(&key, "LegacyDisable");
+            let template = read_string(&key, "FileName")
+                .or_else(|| read_string(&key, "Command"))
+                .or_else(|| {
+                    if has_value(&key, "NullFile") {
+                        Some("空文件".to_string())
+                    } else {
+                        None
+                    }
+                });
+            let mut note = None;
+            if let Some(sub) = read_string(&key, "MenuText") {
+                note = Some(format!("菜单显示名：{sub}"));
+            }
+
+            let ext = name.to_ascii_lowercase();
+            items.push(MenuEntry {
+                id: format!("New::{}::{}", if machine { "m" } else { "u" }, name),
+                scope: Scope::New,
+                layer: Layer::Section {
+                    title: "新建模板".to_string(),
+                    hint: "HKCR\\<ext>\\ShellNew".to_string(),
+                },
+                name: friendly_ext(&ext),
+                kind: if machine {
+                    Source::System
+                } else {
+                    Source::User
+                },
+                enabled: !disabled,
+                locked: false,
+                command: template,
+                icon: None,
+                location: Location::Registry { machine, path },
+                raw_verb: None,
+                related: Vec::new(),
+                extended: false,
+                submenu: false,
+                note,
+            });
+        }
+    }
+
+    items.sort_by(|left, right| left.name.cmp(&right.name));
+    items
+}
+
+/// 扫描 Windows 11 一级菜单：打包应用在 PackagedCom 里登记的 CLSID。
+pub fn scan_win11_menu() -> Vec<MenuEntry> {
+    let mut items = Vec::new();
+    let root_path = "Software\\Classes\\PackagedCom\\Package";
+    let Some(root) = open_read(true, root_path) else {
+        return items;
+    };
+
+    for package in root.enum_keys().flatten() {
+        let package_path = format!("{root_path}\\{package}");
+        let Some(classes) = open_read(true, &format!("{package_path}\\Class")) else {
+            continue;
+        };
+        let label = package.split('_').next().unwrap_or(&package).to_string();
+
+        for clsid in classes.enum_keys().flatten() {
+            let path = format!("{package_path}\\\\Class\\{clsid}");
+            let Some(key) = open_read(true, &path) else {
+                continue;
+            };
+            let display = read_string(&key, "DisplayName").unwrap_or_else(|| label.clone());
+            let server = read_string(&key, "DllPath")
+                .or_else(|| read_string(&key, "ServerName"))
+                .or_else(|| read_string(&key, "ModulePath"));
+
+            let id = format!("Win11::{package}::{clsid}");
+            items.push(MenuEntry {
+                id: id.clone(),
+                scope: Scope::Win11,
+                layer: Layer::Section {
+                    title: "打包应用菜单".to_string(),
+                    hint: format!("HKLM\\{root_path}\\<Package>\\Class\\<CLSID>"),
+                },
+                name: display,
+                kind: Source::Packaged,
+                enabled: !tree_backed_up(&id),
+                locked: false,
+                command: server,
+                icon: None,
+                location: Location::Registry {
+                    machine: true,
+                    path,
+                },
+                raw_verb: Some(clsid),
+                related: Vec::new(),
+                extended: false,
+                submenu: false,
+                note: Some(format!("所属包：{package}")),
+            });
+        }
+    }
+
+    items.sort_by(|left, right| left.name.cmp(&right.name));
+    items
+}
+
 /// 汇总所有扩展名的打开方式，不合并同名程序，每条保留自己的格式与路径。
 pub fn scan_openwith_all() -> Vec<MenuEntry> {
     let mut items = Vec::new();
@@ -820,7 +983,9 @@ fn openwith_entry(
 /// 各场景的条目数，用于侧栏角标。
 pub fn count_scope(scope: Scope) -> usize {
     match scope {
-        Scope::New | Scope::OpenWith | Scope::Win11 | Scope::Custom => 0,
+        Scope::New => scan_new_menu().len(),
+        Scope::Win11 => scan_win11_menu().len(),
+        Scope::OpenWith | Scope::Custom => 0,
         Scope::SendTo => scan_shortcut_dir(sendto_dir(), Scope::SendTo).len(),
         Scope::WinX => scan_winx().len(),
         _ => scan_scope(scope, None).len(),
@@ -944,10 +1109,33 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+fn set_tree_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
+    let Location::Registry { machine, path } = &entry.location else {
+        anyhow::bail!("该条目不在注册表中");
+    };
+    if enabled {
+        restore_tree(*machine, path, &entry.id)?;
+        return Ok(());
+    }
+    backup_tree(*machine, path, &entry.id)?;
+    let base = if *machine { hklm() } else { hkcu() };
+    let (parent, leaf) = match path.rsplit_once('\\') {
+        Some(parts) => parts,
+        None => anyhow::bail!("注册表路径不完整"),
+    };
+    base.open_subkey_with_flags(parent, KEY_ALL_ACCESS)?
+        .delete_subkey_all(leaf)
+        .context("删除注册表键失败")?;
+    Ok(())
+}
+
 /// 启用或禁用一条菜单项，只做可逆的登记改动。
 pub fn set_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
     if entry.scope == Scope::OpenWith {
         return set_open_with_enabled(entry, enabled);
+    }
+    if entry.scope == Scope::Win11 {
+        return set_tree_enabled(entry, enabled);
     }
     match &entry.location {
         Location::Registry { machine, path } => {

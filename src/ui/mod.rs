@@ -209,6 +209,8 @@ pub struct RootView {
     query_text: String,
     filter: Filter,
     selected: Option<String>,
+    multi: std::collections::HashSet<String>,
+    context_menu: Option<(f32, f32)>,
     detail_visible: bool,
     toast: Option<String>,
 }
@@ -272,6 +274,8 @@ impl RootView {
             Some("openwith") => Scope::OpenWith,
             Some("sendto") => Scope::SendTo,
             Some("winx") => Scope::WinX,
+            Some("win11") => Scope::Win11,
+            Some("new") => Scope::New,
             _ => Scope::File,
         };
 
@@ -297,6 +301,8 @@ impl RootView {
             query_text: String::new(),
             filter: Filter::All,
             selected: None,
+            multi: std::collections::HashSet::new(),
+            context_menu: None,
             detail_visible: true,
             toast: None,
         };
@@ -366,6 +372,58 @@ impl RootView {
             return;
         }
         self.perform_toggle(&item.id, cx);
+    }
+
+    fn toggle_multi(&mut self, id: &str, additive: bool, cx: &mut Context<Self>) {
+        if additive {
+            if !self.multi.remove(id) {
+                self.multi.insert(id.to_string());
+            }
+        } else {
+            self.multi.clear();
+            self.multi.insert(id.to_string());
+        }
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    fn batch_set(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let targets: Vec<MenuEntry> = self
+            .items
+            .iter()
+            .filter(|item| self.multi.contains(&item.id))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            self.context_menu = None;
+            self.toast = Some("请先选择要操作的菜单项".to_string());
+            cx.notify();
+            return;
+        }
+
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for item in &targets {
+            if item.locked || item.enabled == enabled {
+                continue;
+            }
+            match registry::set_enabled(item, enabled) {
+                Ok(()) => ok += 1,
+                Err(_) => failed += 1,
+            }
+        }
+
+        self.context_menu = None;
+        self.toast = Some(if failed == 0 {
+            format!("已{} {ok} 项", if enabled { "启用" } else { "禁用" })
+        } else {
+            format!(
+                "已{} {ok} 项，{failed} 项失败",
+                if enabled { "启用" } else { "禁用" }
+            )
+        });
+        self.multi.clear();
+        self.reload(cx);
     }
 
     fn perform_toggle(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -694,6 +752,9 @@ impl Render for RootView {
                     )),
             )
             .child(self.status_bar())
+            .when_some(self.context_menu, |el, (x, y)| {
+                el.child(self.context_menu_panel(x, y, cx))
+            })
             .when_some(
                 self.pending.as_ref().map(|pending| {
                     (
@@ -1580,6 +1641,7 @@ impl RootView {
 
     fn row(&self, item: &MenuEntry, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_deref() == Some(item.id.as_str());
+        let marked = self.multi.contains(&item.id);
         let id_select = item.id.clone();
         let id_toggle = item.id.clone();
         let enabled = item.enabled;
@@ -1621,17 +1683,43 @@ impl RootView {
             .py(px(8.))
             .border_b_1()
             .border_color(stroke())
-            .bg(if selected {
+            .bg(if marked || selected {
                 selected_bg()
             } else {
                 transparent()
             })
             .cursor_pointer()
-            .hover(move |s| if selected { s } else { s.bg(hover()) })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(id_select.clone());
-                cx.notify();
+            .hover(move |s| if selected || marked { s } else { s.bg(hover()) })
+            .on_click(cx.listener({
+                let id = id_select.clone();
+                move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                    let additive = event.modifiers().shift || event.modifiers().control;
+                    if additive {
+                        this.toggle_multi(&id, true, cx);
+                    } else {
+                        this.selected = Some(id.clone());
+                        this.multi.clear();
+                        this.context_menu = None;
+                        cx.notify();
+                    }
+                }
             }))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Right,
+                cx.listener({
+                    let id = id_select.clone();
+                    move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                        if !this.multi.contains(&id) {
+                            this.multi.clear();
+                            this.multi.insert(id.clone());
+                        }
+                        this.selected = Some(id.clone());
+                        let position = event.position;
+                        this.context_menu = Some((f32::from(position.x), f32::from(position.y)));
+                        cx.notify();
+                    }
+                }),
+            )
             .when(selected, |el| {
                 el.child(
                     div()
@@ -2192,6 +2280,86 @@ impl RootView {
                             .text_color(text_3()),
                     ),
             )
+            .into_any_element()
+    }
+
+    // 右键菜单：绝对定位在点击处，点击其它区域即关闭。
+    fn context_menu_panel(&self, x: f32, y: f32, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.multi.len();
+        let enabled_targets = self
+            .items
+            .iter()
+            .filter(|item| self.multi.contains(&item.id) && !item.enabled)
+            .count();
+        let disabled_targets = self
+            .items
+            .iter()
+            .filter(|item| self.multi.contains(&item.id) && item.enabled)
+            .count();
+
+        let entry = |id: &'static str,
+                     label: String,
+                     handler: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(24.))
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(4.))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .hover(|style| style.bg(hover()))
+                .on_click(cx.listener(move |this, _, _, cx| handler(this, cx)))
+                .child(label)
+        };
+
+        div()
+            .id("row-context-menu")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(200.))
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(4.))
+            .rounded(px(6.))
+            .bg(rgba(0xFCFCFDFF))
+            .border_1()
+            .border_color(stroke())
+            .shadow_lg()
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_size(px(11.))
+                    .text_color(text_3())
+                    .child(format!("已选择 {count} 项")),
+            )
+            .child(entry(
+                "ctx-disable",
+                format!("禁用选中的 {disabled_targets} 项"),
+                Box::new(|this, cx| this.batch_set(false, cx)),
+            ))
+            .child(entry(
+                "ctx-enable",
+                format!("启用选中的 {enabled_targets} 项"),
+                Box::new(|this, cx| this.batch_set(true, cx)),
+            ))
+            .child(div().h(px(1.)).mx(px(6.)).my(px(2.)).bg(stroke()))
+            .child(entry(
+                "ctx-clear",
+                "取消选择".to_string(),
+                Box::new(|this, cx| {
+                    this.multi.clear();
+                    this.context_menu = None;
+                    cx.notify();
+                }),
+            ))
             .into_any_element()
     }
 

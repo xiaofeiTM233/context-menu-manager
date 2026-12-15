@@ -87,11 +87,9 @@ impl Scope {
     /// 尚未接入真实数据源的场景给出明确说明，不留空白页。
     pub fn pending_note(self) -> Option<&'static str> {
         match self {
-            Scope::New => Some("「新建」子菜单需要按 ShellNew 模板逐个登记，本版本暂未扫描"),
+            Scope::New => None,
             Scope::OpenWith => None,
-            Scope::Win11 => {
-                Some("Windows 11 精简菜单由打包应用注册，需要读取 PackagedCom 目录，本版本暂未扫描")
-            }
+            Scope::Win11 => None,
             Scope::Custom => Some("自定义项需要先在「添加菜单项」里登记，当前为空"),
             _ => None,
         }
