@@ -211,6 +211,8 @@ pub struct RootView {
     selected: Option<String>,
     multi: std::collections::HashSet<String>,
     context_menu: Option<(f32, f32)>,
+    snapshots: Vec<crate::registry::Snapshot>,
+    snapshot_open: bool,
     detail_visible: bool,
     toast: Option<String>,
 }
@@ -303,6 +305,8 @@ impl RootView {
             selected: None,
             multi: std::collections::HashSet::new(),
             context_menu: None,
+            snapshots: crate::registry::list_snapshots(),
+            snapshot_open: false,
             detail_visible: true,
             toast: None,
         };
@@ -752,6 +756,7 @@ impl Render for RootView {
                     )),
             )
             .child(self.status_bar())
+            .when(self.snapshot_open, |el| el.child(self.snapshot_panel(cx)))
             .when_some(self.context_menu, |el, (x, y)| {
                 el.child(self.context_menu_panel(x, y, cx))
             })
@@ -1176,6 +1181,26 @@ impl RootView {
                             }
                             this.reload(cx);
                             this.toast = Some("已重新扫描注册表".to_string());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        "backup",
+                        "备份场景",
+                        IconName::ScanLine,
+                        ButtonKind::Outline,
+                        cx.listener(|this, _, _, cx| {
+                            let scope = this.scope;
+                            match crate::registry::create_snapshot(scope, true, scope.label()) {
+                                Ok(snapshot) => {
+                                    this.toast = Some(format!(
+                                        "已备份 {} 项到快照 {}",
+                                        snapshot.entries, snapshot.created
+                                    ));
+                                    this.snapshots = crate::registry::list_snapshots();
+                                }
+                                Err(err) => this.toast = Some(format!("备份失败：{err}")),
+                            }
                             cx.notify();
                         }),
                     ))
@@ -2021,12 +2046,13 @@ impl RootView {
                                 }),
                             ))
                             .child(button(
-                                "backup",
-                                "备份场景",
-                                IconName::ScanLine,
+                                "snapshots",
+                                "快照",
+                                IconName::RotateCw,
                                 ButtonKind::Subtle,
                                 cx.listener(|this, _, _, cx| {
-                                    this.toast = Some("备份功能将在后续版本接入".to_string());
+                                    this.snapshots = crate::registry::list_snapshots();
+                                    this.snapshot_open = !this.snapshot_open;
                                     cx.notify();
                                 }),
                             )),
@@ -2280,6 +2306,134 @@ impl RootView {
                             .text_color(text_3()),
                     ),
             )
+            .into_any_element()
+    }
+
+    // 快照面板：列出已有备份，可还原或删除。
+    fn snapshot_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div()
+            .id("snapshot-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+
+        if self.snapshots.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(12.))
+                    .text_size(px(12.))
+                    .text_color(text_3())
+                    .child("还没有备份。点「备份场景」把当前场景的注册表内容存成快照。"),
+            );
+        }
+
+        for snapshot in self.snapshots.clone() {
+            let id_restore = snapshot.id.clone();
+            let id_delete = snapshot.id.clone();
+            list =
+                list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(stroke())
+                        .bg(layer())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div().truncate().text_size(px(12.5)).child(format!(
+                                        "{} · {}",
+                                        snapshot.scope, snapshot.created
+                                    )),
+                                )
+                                .child(
+                                    text(format!("{} 项", snapshot.entries))
+                                        .text_size(px(11.))
+                                        .text_color(text_3()),
+                                ),
+                        )
+                        .child(button(
+                            "snapshot-restore",
+                            "还原",
+                            IconName::RotateCw,
+                            ButtonKind::Subtle,
+                            cx.listener(move |this, _, _, cx| {
+                                match crate::registry::restore_snapshot(&id_restore) {
+                                    Ok(()) => {
+                                        this.toast = Some("已从快照还原".to_string());
+                                        this.snapshot_open = false;
+                                        this.reload(cx);
+                                    }
+                                    Err(err) => {
+                                        this.toast = Some(format!("还原失败：{err}"));
+                                        cx.notify();
+                                    }
+                                }
+                            }),
+                        ))
+                        .child(button(
+                            "snapshot-delete",
+                            "删除",
+                            IconName::X,
+                            ButtonKind::Subtle,
+                            cx.listener(move |this, _, _, cx| {
+                                let _ = crate::registry::delete_snapshot(&id_delete);
+                                this.snapshots = crate::registry::list_snapshots();
+                                cx.notify();
+                            }),
+                        )),
+                );
+        }
+
+        div()
+            .id("snapshot-panel")
+            .occlude()
+            .absolute()
+            .top(px(90.))
+            .right(px(28.))
+            .w(px(420.))
+            .max_h(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .bg(rgba(0xFCFCFDFF))
+            .border_1()
+            .border_color(stroke())
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        text("场景快照")
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(button(
+                        "snapshot-close",
+                        "关闭",
+                        IconName::X,
+                        ButtonKind::Subtle,
+                        cx.listener(|this, _, _, cx| {
+                            this.snapshot_open = false;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(list)
             .into_any_element()
     }
 

@@ -993,6 +993,148 @@ pub fn count_scope(scope: Scope) -> usize {
 }
 
 const BACKUP_ROOT: &str = "Software\\ContextMenuManager\\Backups";
+const SNAPSHOT_ROOT: &str = "Software\\ContextMenuManager\\Snapshots";
+const SNAPSHOT_META: &str = "Software\\ContextMenuManager\\SnapshotMeta";
+
+/// 一次场景备份的描述，用于列表展示与还原。
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub id: String,
+    pub scope: String,
+    pub label: String,
+    pub created: String,
+    pub entries: usize,
+}
+
+fn snapshot_scope_path(scope: Scope) -> Option<&'static str> {
+    match scope {
+        Scope::File => Some("Software\\Classes\\*\\shell"),
+        Scope::Folder => Some("Software\\Classes\\Directory\\shell"),
+        Scope::FolderBackground => Some("Software\\Classes\\Directory\\Background\\shell"),
+        Scope::DesktopBackground => Some("Software\\Classes\\DesktopBackground\\shell"),
+        Scope::Drive => Some("Software\\Classes\\Drive\\shell"),
+        Scope::New => Some("Software\\Classes\\*\\ShellNew"),
+        Scope::Win11 => Some("Software\\Classes\\PackagedCom"),
+        _ => None,
+    }
+}
+
+/// 把整个场景涉及的注册表子树导出到快照键下。
+pub fn create_snapshot(scope: Scope, machine: bool, label: &str) -> Result<Snapshot> {
+    let Some(path) = snapshot_scope_path(scope) else {
+        anyhow::bail!("该场景暂不支持整树备份");
+    };
+    let source = open_read(machine, path).context("该场景在本机没有可备份的注册表内容")?;
+
+    let created = current_time();
+    let id = format!("{}_{}", scope.label(), created.replace([':', ' ', '-'], ""));
+    let store = hkcu()
+        .create_subkey(&format!("{SNAPSHOT_ROOT}\\{}", backup_key_name(&id)))?
+        .0;
+    copy_tree(&source, &store)?;
+
+    let mut entries = 0usize;
+    for name in store.enum_keys().flatten() {
+        if let Ok(child) = store.open_subkey_with_flags(&name, KEY_READ) {
+            entries += child.enum_keys().flatten().count();
+        }
+    }
+
+    let meta = hkcu()
+        .create_subkey(&format!("{SNAPSHOT_META}\\{}", backup_key_name(&id)))?
+        .0;
+    meta.set_value("id", &id)?;
+    meta.set_value("scope", &scope.label())?;
+    meta.set_value("label", &label)?;
+    meta.set_value("created", &created)?;
+    meta.set_value("machine", &(machine as u32))?;
+    meta.set_value("path", &path)?;
+    meta.set_value("entries", &(entries as u32))?;
+
+    Ok(Snapshot {
+        id,
+        scope: scope.label().to_string(),
+        label: label.to_string(),
+        created,
+        entries,
+    })
+}
+
+fn current_time() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    // 不引入时间库，按本地偏移粗略换算成可读日期。
+    let offset = 8 * 3600;
+    let total = seconds + offset;
+    let days = total / 86_400;
+    let remain = total % 86_400;
+    let (year, month, day) = civil_from_days(days as i64);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        remain / 3600,
+        (remain % 3600) / 60
+    )
+}
+
+// Howard Hinnant 的 civil_from_days，把 Unix 天数换成公历日期。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 列出已有快照，最新在前。
+pub fn list_snapshots() -> Vec<Snapshot> {
+    let Some(root) = open_read(false, SNAPSHOT_META) else {
+        return Vec::new();
+    };
+    let mut snapshots = Vec::new();
+    for name in root.enum_keys().flatten() {
+        let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ) else {
+            continue;
+        };
+        snapshots.push(Snapshot {
+            id: read_string(&key, "id").unwrap_or(name),
+            scope: read_string(&key, "scope").unwrap_or_default(),
+            label: read_string(&key, "label").unwrap_or_default(),
+            created: read_string(&key, "created").unwrap_or_default(),
+            entries: key.get_value::<u32, _>("entries").unwrap_or(0) as usize,
+        });
+    }
+    snapshots.sort_by(|left, right| right.created.cmp(&left.created));
+    snapshots
+}
+
+/// 把快照写回它记录的注册表位置。
+pub fn restore_snapshot(id: &str) -> Result<()> {
+    let meta = open_read(false, &format!("{SNAPSHOT_META}\\{}", backup_key_name(id)))
+        .context("快照记录不存在")?;
+    let path = read_string(&meta, "path").context("快照缺少目标路径")?;
+    let machine = meta.get_value::<u32, _>("machine").unwrap_or(0) == 1;
+
+    let store = open_read(false, &format!("{SNAPSHOT_ROOT}\\{}", backup_key_name(id)))
+        .context("快照数据不存在")?;
+    let base = if machine { hklm() } else { hkcu() };
+    let target = base.create_subkey(&path)?.0;
+    copy_tree(&store, &target)?;
+    Ok(())
+}
+
+pub fn delete_snapshot(id: &str) -> Result<()> {
+    let _ = hkcu().delete_subkey_all(format!("{SNAPSHOT_ROOT}\\{}", backup_key_name(id)));
+    let _ = hkcu().delete_subkey_all(format!("{SNAPSHOT_META}\\{}", backup_key_name(id)));
+    Ok(())
+}
 
 fn encode_source(machine: bool, path: &str) -> String {
     if machine {
