@@ -993,9 +993,6 @@ pub fn count_scope(scope: Scope) -> usize {
 }
 
 const BACKUP_ROOT: &str = "Software\\ContextMenuManager\\Backups";
-const SNAPSHOT_ROOT: &str = "Software\\ContextMenuManager\\Snapshots";
-const SNAPSHOT_META: &str = "Software\\ContextMenuManager\\SnapshotMeta";
-
 /// 一次场景备份的描述，用于列表展示与还原。
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -1004,6 +1001,7 @@ pub struct Snapshot {
     pub label: String,
     pub created: String,
     pub entries: usize,
+    pub file: String,
 }
 
 fn snapshot_scope_path(scope: Scope) -> Option<&'static str> {
@@ -1019,45 +1017,10 @@ fn snapshot_scope_path(scope: Scope) -> Option<&'static str> {
     }
 }
 
-/// 把整个场景涉及的注册表子树导出到快照键下。
-pub fn create_snapshot(scope: Scope, machine: bool, label: &str) -> Result<Snapshot> {
-    let Some(path) = snapshot_scope_path(scope) else {
-        anyhow::bail!("该场景暂不支持整树备份");
-    };
-    let source = open_read(machine, path).context("该场景在本机没有可备份的注册表内容")?;
-
-    let created = current_time();
-    let id = format!("{}_{}", scope.label(), created.replace([':', ' ', '-'], ""));
-    let store = hkcu()
-        .create_subkey(&format!("{SNAPSHOT_ROOT}\\{}", backup_key_name(&id)))?
-        .0;
-    copy_tree(&source, &store)?;
-
-    let mut entries = 0usize;
-    for name in store.enum_keys().flatten() {
-        if let Ok(child) = store.open_subkey_with_flags(&name, KEY_READ) {
-            entries += child.enum_keys().flatten().count();
-        }
-    }
-
-    let meta = hkcu()
-        .create_subkey(&format!("{SNAPSHOT_META}\\{}", backup_key_name(&id)))?
-        .0;
-    meta.set_value("id", &id)?;
-    meta.set_value("scope", &scope.label())?;
-    meta.set_value("label", &label)?;
-    meta.set_value("created", &created)?;
-    meta.set_value("machine", &(machine as u32))?;
-    meta.set_value("path", &path)?;
-    meta.set_value("entries", &(entries as u32))?;
-
-    Ok(Snapshot {
-        id,
-        scope: scope.label().to_string(),
-        label: label.to_string(),
-        created,
-        entries,
-    })
+fn backup_key_name(id: &str) -> String {
+    id.chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect()
 }
 
 fn current_time() -> String {
@@ -1093,46 +1056,192 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// 列出已有快照，最新在前。
+/// 快照目录：%APPDATA%\ContextMenuManager\snapshots
+fn snapshot_dir() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("ContextMenuManager").join("snapshots"))
+}
+
+/// 把场景涉及的注册表内容导出成 JSON 文件，放在 APPDATA 下。
+pub fn create_snapshot(scope: Scope, machine: bool, label: &str) -> Result<Snapshot> {
+    let Some(path) = snapshot_scope_path(scope) else {
+        anyhow::bail!("该场景暂不支持整树备份");
+    };
+    let source = open_read(machine, path).context("该场景在本机没有可备份的注册表内容")?;
+    let dir = snapshot_dir().context("找不到 APPDATA 目录")?;
+    std::fs::create_dir_all(&dir).context("创建快照目录失败")?;
+
+    let created = current_time();
+    let id = format!("{}_{}", scope.label(), created.replace([':', ' ', '-'], ""));
+    let tree = dump_tree(&source)?;
+    let entries = count_children(&tree);
+
+    let payload = serde_json::json!({
+        "id": id,
+        "scope": scope.label(),
+        "label": label,
+        "created": created,
+        "machine": machine,
+        "path": path,
+        "entries": entries,
+        "tree": tree,
+    });
+    let file = dir.join(format!("{}.json", backup_key_name(&id)));
+    std::fs::write(&file, serde_json::to_vec_pretty(&payload)?).context("写入快照文件失败")?;
+
+    Ok(Snapshot {
+        id,
+        scope: scope.label().to_string(),
+        label: label.to_string(),
+        created,
+        entries,
+        file: file.display().to_string(),
+    })
+}
+
+// 递归把一个注册表子树读成 JSON，供快照文件保存。
+fn dump_tree(key: &RegKey) -> Result<serde_json::Value> {
+    let mut values = serde_json::Map::new();
+    for (name, value) in key.enum_values().flatten() {
+        let text = match value.vtype {
+            REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => value.to_string(),
+            _ => value
+                .bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        };
+        values.insert(
+            name,
+            serde_json::json!({
+                "type": format!("{:?}", value.vtype),
+                "value": text,
+            }),
+        );
+    }
+
+    let mut children = serde_json::Map::new();
+    for name in key.enum_keys().flatten() {
+        if let Ok(child) = key.open_subkey_with_flags(&name, KEY_READ) {
+            children.insert(name, dump_tree(&child)?);
+        }
+    }
+
+    Ok(serde_json::json!({ "values": values, "children": children }))
+}
+
+fn count_children(tree: &serde_json::Value) -> usize {
+    tree.get("children")
+        .and_then(|value| value.as_object())
+        .map(|children| children.len())
+        .unwrap_or(0)
+}
+
+/// 列出快照目录里的文件，最新在前。
 pub fn list_snapshots() -> Vec<Snapshot> {
-    let Some(root) = open_read(false, SNAPSHOT_META) else {
+    let Some(dir) = snapshot_dir() else {
         return Vec::new();
     };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+
     let mut snapshots = Vec::new();
-    for name in root.enum_keys().flatten() {
-        let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ) else {
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
         };
         snapshots.push(Snapshot {
-            id: read_string(&key, "id").unwrap_or(name),
-            scope: read_string(&key, "scope").unwrap_or_default(),
-            label: read_string(&key, "label").unwrap_or_default(),
-            created: read_string(&key, "created").unwrap_or_default(),
-            entries: key.get_value::<u32, _>("entries").unwrap_or(0) as usize,
+            id: value["id"].as_str().unwrap_or_default().to_string(),
+            scope: value["scope"].as_str().unwrap_or_default().to_string(),
+            label: value["label"].as_str().unwrap_or_default().to_string(),
+            created: value["created"].as_str().unwrap_or_default().to_string(),
+            entries: value["entries"].as_u64().unwrap_or(0) as usize,
+            file: path.display().to_string(),
         });
     }
     snapshots.sort_by(|left, right| right.created.cmp(&left.created));
     snapshots
 }
 
-/// 把快照写回它记录的注册表位置。
+/// 从快照文件把内容写回注册表。
 pub fn restore_snapshot(id: &str) -> Result<()> {
-    let meta = open_read(false, &format!("{SNAPSHOT_META}\\{}", backup_key_name(id)))
-        .context("快照记录不存在")?;
-    let path = read_string(&meta, "path").context("快照缺少目标路径")?;
-    let machine = meta.get_value::<u32, _>("machine").unwrap_or(0) == 1;
+    let dir = snapshot_dir().context("找不到快照目录")?;
+    let file = dir.join(format!("{}.json", backup_key_name(id)));
+    let text = std::fs::read_to_string(&file).context("快照文件不存在")?;
+    let value: serde_json::Value = serde_json::from_str(&text).context("快照文件格式错误")?;
 
-    let store = open_read(false, &format!("{SNAPSHOT_ROOT}\\{}", backup_key_name(id)))
-        .context("快照数据不存在")?;
+    let path = value["path"].as_str().context("快照缺少目标路径")?;
+    let machine = value["machine"].as_bool().unwrap_or(false);
+    let tree = value.get("tree").context("快照缺少数据")?;
+
     let base = if machine { hklm() } else { hkcu() };
-    let target = base.create_subkey(&path)?.0;
-    copy_tree(&store, &target)?;
+    let target = base.create_subkey(path)?.0;
+    write_tree(&target, tree)?;
+    Ok(())
+}
+
+fn write_tree(key: &RegKey, tree: &serde_json::Value) -> Result<()> {
+    if let Some(values) = tree.get("values").and_then(|value| value.as_object()) {
+        for (name, item) in values {
+            let text = item["value"].as_str().unwrap_or_default();
+            let kind = item["type"].as_str().unwrap_or("REG_SZ");
+            match kind {
+                "REG_DWORD" => {
+                    if let Ok(number) = text.parse::<u32>() {
+                        key.set_value(name, &number)?;
+                    }
+                }
+                "REG_QWORD" => {
+                    if let Ok(number) = text.parse::<u64>() {
+                        key.set_value(name, &number)?;
+                    }
+                }
+                "REG_EXPAND_SZ" => key.set_value(name, &text)?,
+                "REG_BINARY" => {
+                    let bytes: Vec<u8> = text
+                        .as_bytes()
+                        .chunks(2)
+                        .filter_map(|pair| {
+                            std::str::from_utf8(pair)
+                                .ok()
+                                .and_then(|chunk| u8::from_str_radix(chunk, 16).ok())
+                        })
+                        .collect();
+                    key.set_raw_value(
+                        name,
+                        &winreg::RegValue {
+                            bytes: bytes.into(),
+                            vtype: REG_BINARY,
+                        },
+                    )?;
+                }
+                _ => key.set_value(name, &text)?,
+            }
+        }
+    }
+
+    if let Some(children) = tree.get("children").and_then(|value| value.as_object()) {
+        for (name, child) in children {
+            let sub = key.create_subkey(name)?.0;
+            write_tree(&sub, child)?;
+        }
+    }
     Ok(())
 }
 
 pub fn delete_snapshot(id: &str) -> Result<()> {
-    let _ = hkcu().delete_subkey_all(format!("{SNAPSHOT_ROOT}\\{}", backup_key_name(id)));
-    let _ = hkcu().delete_subkey_all(format!("{SNAPSHOT_META}\\{}", backup_key_name(id)));
+    let dir = snapshot_dir().context("找不到快照目录")?;
+    let file = dir.join(format!("{}.json", backup_key_name(id)));
+    if file.exists() {
+        std::fs::remove_file(&file).context("删除快照文件失败")?;
+    }
     Ok(())
 }
 
@@ -1149,12 +1258,6 @@ fn decode_source(source: &str) -> (bool, String) {
         Some(path) => (true, path.to_string()),
         None => (false, source.to_string()),
     }
-}
-
-fn backup_key_name(id: &str) -> String {
-    id.chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-        .collect()
 }
 
 fn backup_name(id: &str, index: usize) -> String {
