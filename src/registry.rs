@@ -689,7 +689,156 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
     items
 }
 
+pub use crate::backup::Strategy;
+
 const TREE_BACKUP: &str = "Software\\ContextMenuManager\\TreeBackups";
+
+// 读取一个注册表子树，供备份方式保存原始数据。
+pub fn dump_registry_tree(machine: bool, path: &str) -> Result<crate::backup::RegTree> {
+    let key = open_read(machine, path).context("读取注册表键失败")?;
+    Ok(dump_node(&key)?)
+}
+
+fn dump_node(key: &RegKey) -> Result<crate::backup::RegTree> {
+    let mut tree = crate::backup::RegTree::default();
+    for (name, value) in key.enum_values().flatten() {
+        let data = match value.vtype {
+            REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => value.to_string(),
+            _ => value
+                .bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        };
+        tree.values.push(crate::backup::RegValue {
+            name,
+            value_type: format!("{:?}", value.vtype),
+            data,
+        });
+    }
+    for name in key.enum_keys().flatten() {
+        if let Ok(child) = key.open_subkey_with_flags(&name, KEY_READ) {
+            tree.children.push(crate::backup::RegNode {
+                name,
+                tree: dump_node(&child)?,
+            });
+        }
+    }
+    Ok(tree)
+}
+
+// 把备份里的注册表子树写回目标位置。
+pub fn write_registry_tree(machine: bool, path: &str, tree: &crate::backup::RegTree) -> Result<()> {
+    let base = if machine { hklm() } else { hkcu() };
+    let key = base.create_subkey(path)?.0;
+    write_node(&key, tree)
+}
+
+fn write_node(key: &RegKey, tree: &crate::backup::RegTree) -> Result<()> {
+    for value in &tree.values {
+        match value.value_type.as_str() {
+            "REG_DWORD" => {
+                if let Ok(number) = value.data.parse::<u32>() {
+                    key.set_value(&value.name, &number)?;
+                }
+            }
+            "REG_QWORD" => {
+                if let Ok(number) = value.data.parse::<u64>() {
+                    key.set_value(&value.name, &number)?;
+                }
+            }
+            "REG_BINARY" => {
+                let bytes: Vec<u8> = value
+                    .data
+                    .as_bytes()
+                    .chunks(2)
+                    .filter_map(|pair| {
+                        std::str::from_utf8(pair)
+                            .ok()
+                            .and_then(|chunk| u8::from_str_radix(chunk, 16).ok())
+                    })
+                    .collect();
+                key.set_raw_value(
+                    &value.name,
+                    &winreg::RegValue {
+                        bytes: bytes.into(),
+                        vtype: REG_BINARY,
+                    },
+                )?;
+            }
+            _ => key.set_value(&value.name, &value.data)?,
+        }
+    }
+    for child in &tree.children {
+        let sub = key.create_subkey(&child.name)?.0;
+        write_node(&sub, &child.tree)?;
+    }
+    Ok(())
+}
+
+// 读取单个注册表值，停用前存进备份。
+pub fn read_registry_value(machine: bool, path: &str, name: &str) -> Option<(String, String)> {
+    let key = open_read(machine, path)?;
+    let value = key.get_raw_value(name).ok()?;
+    let data = match value.vtype {
+        REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => value.to_string(),
+        _ => value
+            .bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+    };
+    Some((format!("{:?}", value.vtype), data))
+}
+
+// 把备份里的单个注册表值写回。
+pub fn write_registry_value(
+    machine: bool,
+    path: &str,
+    name: &str,
+    value_type: &str,
+    data: &str,
+) -> Result<()> {
+    let key = open_write(machine, path)?;
+    match value_type {
+        "REG_DWORD" => key.set_value(name, &data.parse::<u32>().unwrap_or(0))?,
+        "REG_QWORD" => key.set_value(name, &data.parse::<u64>().unwrap_or(0))?,
+        "REG_BINARY" => {
+            let bytes: Vec<u8> = data
+                .as_bytes()
+                .chunks(2)
+                .filter_map(|pair| {
+                    std::str::from_utf8(pair)
+                        .ok()
+                        .and_then(|chunk| u8::from_str_radix(chunk, 16).ok())
+                })
+                .collect();
+            key.set_raw_value(
+                name,
+                &winreg::RegValue {
+                    bytes: bytes.into(),
+                    vtype: REG_BINARY,
+                },
+            )?;
+        }
+        _ => key.set_value(name, &data)?,
+    }
+    Ok(())
+}
+
+// 删除注册表里的单个值或整棵子树。
+pub fn delete_registry_value(machine: bool, path: &str, name: &str) -> Result<()> {
+    open_write(machine, path)?.delete_value(name)?;
+    Ok(())
+}
+
+pub fn delete_registry_key(machine: bool, path: &str) -> Result<()> {
+    let (parent, leaf) = path.rsplit_once('\\').context("注册表路径不完整")?;
+    let base = if machine { hklm() } else { hkcu() };
+    base.open_subkey_with_flags(parent, KEY_ALL_ACCESS)?
+        .delete_subkey_all(leaf)?;
+    Ok(())
+}
 
 // 递归复制一个注册表子树，用于删除前的完整备份。
 fn copy_tree(src: &RegKey, dst: &RegKey) -> Result<()> {
@@ -714,7 +863,17 @@ fn backup_tree(machine: bool, path: &str, id: &str) -> Result<()> {
     copy_tree(&source, &store)
 }
 
-fn restore_tree(machine: bool, path: &str, id: &str) -> Result<()> {
+fn restore_tree(machine: bool, path: &str, id: &str, strategy: Strategy) -> Result<()> {
+    if strategy == Strategy::Backup {
+        let Some(record) = crate::backup::take(id) else {
+            anyhow::bail!("备份文件里没有这条记录");
+        };
+        let crate::backup::Payload::RegistryKey { tree } = record.payload else {
+            anyhow::bail!("备份记录的数据类型不匹配");
+        };
+        write_registry_tree(machine, path, &tree)?;
+        return Ok(());
+    }
     let store = open_read(false, &format!("{TREE_BACKUP}\\{}", backup_key_name(id)))
         .context("没有找到备份")?;
     let base = if machine { hklm() } else { hkcu() };
@@ -1023,7 +1182,7 @@ fn backup_key_name(id: &str) -> String {
         .collect()
 }
 
-fn current_time() -> String {
+pub fn timestamp() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1070,7 +1229,7 @@ pub fn create_snapshot(scope: Scope, machine: bool, label: &str) -> Result<Snaps
     let dir = snapshot_dir().context("找不到 APPDATA 目录")?;
     std::fs::create_dir_all(&dir).context("创建快照目录失败")?;
 
-    let created = current_time();
+    let created = timestamp();
     let id = format!("{}_{}", scope.label(), created.replace([':', ' ', '-'], ""));
     let tree = dump_tree(&source)?;
     let entries = count_children(&tree);
@@ -1282,7 +1441,10 @@ fn find_backup(path: &str, value: &str) -> Option<String> {
     None
 }
 
-fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
+fn set_open_with_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Result<()> {
+    if strategy == Strategy::Backup {
+        return set_open_with_enabled_backup(entry, enabled);
+    }
     let Location::Registry { path, .. } = &entry.location else {
         anyhow::bail!("打开方式条目必须登记在注册表");
     };
@@ -1354,33 +1516,87 @@ fn set_open_with_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-fn set_tree_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
+fn set_tree_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Result<()> {
     let Location::Registry { machine, path } = &entry.location else {
         anyhow::bail!("该条目不在注册表中");
     };
     if enabled {
-        restore_tree(*machine, path, &entry.id)?;
+        restore_tree(*machine, path, &entry.id, strategy)?;
         return Ok(());
     }
-    backup_tree(*machine, path, &entry.id)?;
-    let base = if *machine { hklm() } else { hkcu() };
-    let (parent, leaf) = match path.rsplit_once('\\') {
-        Some(parts) => parts,
-        None => anyhow::bail!("注册表路径不完整"),
+
+    match strategy {
+        Strategy::Traditional => backup_tree(*machine, path, &entry.id)?,
+        Strategy::Backup => {
+            let tree = dump_registry_tree(*machine, path)?;
+            crate::backup::record(crate::backup::BackupEntry {
+                id: entry.id.clone(),
+                scope: entry.scope.label().to_string(),
+                name: entry.name.clone(),
+                strategy,
+                disabled_at: timestamp(),
+                hive: if *machine {
+                    "HKLM".into()
+                } else {
+                    "HKCU".into()
+                },
+                path: path.clone(),
+                value_name: None,
+                payload: crate::backup::Payload::RegistryKey { tree },
+            })?;
+        }
+    }
+
+    delete_registry_key(*machine, path)?;
+    Ok(())
+}
+
+// 备份策略下的打开方式启停：原值写进 JSON，恢复时从 JSON 写回。
+fn set_open_with_enabled_backup(entry: &MenuEntry, enabled: bool) -> Result<()> {
+    let Location::Registry { machine, path } = &entry.location else {
+        anyhow::bail!("打开方式条目必须登记在注册表");
     };
-    base.open_subkey_with_flags(parent, KEY_ALL_ACCESS)?
-        .delete_subkey_all(leaf)
-        .context("删除注册表键失败")?;
+    let value = entry.raw_verb.clone().context("打开方式条目缺少值名")?;
+
+    if enabled {
+        let Some(record) = crate::backup::take(&entry.id) else {
+            anyhow::bail!("备份文件里没有这条记录");
+        };
+        let crate::backup::Payload::RegistryValue { value_type, data } = record.payload else {
+            anyhow::bail!("备份记录的数据类型不匹配");
+        };
+        write_registry_value(*machine, path, &value, &value_type, &data)?;
+        return Ok(());
+    }
+
+    let (value_type, data) =
+        read_registry_value(*machine, path, &value).context("读取候补程序的值失败")?;
+    delete_registry_value(*machine, path, &value)?;
+    crate::backup::record(crate::backup::BackupEntry {
+        id: entry.id.clone(),
+        scope: entry.scope.label().to_string(),
+        name: entry.name.clone(),
+        strategy: Strategy::Backup,
+        disabled_at: timestamp(),
+        hive: if *machine {
+            "HKLM".into()
+        } else {
+            "HKCU".into()
+        },
+        path: path.clone(),
+        value_name: Some(value),
+        payload: crate::backup::Payload::RegistryValue { value_type, data },
+    })?;
     Ok(())
 }
 
 /// 启用或禁用一条菜单项，只做可逆的登记改动。
-pub fn set_enabled(entry: &MenuEntry, enabled: bool) -> Result<()> {
+pub fn set_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Result<()> {
     if entry.scope == Scope::OpenWith {
-        return set_open_with_enabled(entry, enabled);
+        return set_open_with_enabled(entry, enabled, strategy);
     }
     if entry.scope == Scope::Win11 {
-        return set_tree_enabled(entry, enabled);
+        return set_tree_enabled(entry, enabled, strategy);
     }
     match &entry.location {
         Location::Registry { machine, path } => {

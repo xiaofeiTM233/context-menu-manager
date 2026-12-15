@@ -211,6 +211,7 @@ pub struct RootView {
     selected: Option<String>,
     multi: std::collections::HashSet<String>,
     context_menu: Option<(f32, f32)>,
+    strategy: crate::backup::Strategy,
     snapshots: Vec<crate::registry::Snapshot>,
     snapshot_open: bool,
     detail_visible: bool,
@@ -305,6 +306,7 @@ impl RootView {
             selected: None,
             multi: std::collections::HashSet::new(),
             context_menu: None,
+            strategy: crate::backup::Strategy::Traditional,
             snapshots: crate::registry::list_snapshots(),
             snapshot_open: false,
             detail_visible: true,
@@ -411,7 +413,7 @@ impl RootView {
             if item.locked || item.enabled == enabled {
                 continue;
             }
-            match registry::set_enabled(item, enabled) {
+            match registry::set_enabled(item, enabled, self.strategy) {
                 Ok(()) => ok += 1,
                 Err(_) => failed += 1,
             }
@@ -435,7 +437,7 @@ impl RootView {
             return;
         };
         self.pending = None;
-        match registry::set_enabled(&item, !item.enabled) {
+        match registry::set_enabled(&item, !item.enabled, self.strategy) {
             Ok(()) => {
                 self.toast = Some(if item.enabled {
                     format!("已禁用「{}」", item.name)
@@ -1264,6 +1266,36 @@ impl RootView {
                         cx.notify();
                     }))
                     .child(filter.label()),
+            );
+        }
+
+        // 启停策略：传统方式与统一备份两种，随时可切换。
+        for strategy in [
+            crate::backup::Strategy::Traditional,
+            crate::backup::Strategy::Backup,
+        ] {
+            let active = self.strategy == strategy;
+            row = row.child(
+                div()
+                    .id(strategy.label())
+                    .h(px(24.))
+                    .px(px(9.))
+                    .rounded(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .border_1()
+                    .border_color(if active { accent_stroke() } else { stroke() })
+                    .bg(if active { accent_bg() } else { transparent() })
+                    .text_size(px(11.5))
+                    .text_color(if active { accent() } else { text_2() })
+                    .cursor_pointer()
+                    .hover(move |style| if active { style } else { style.bg(hover()) })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.strategy = strategy;
+                        cx.notify();
+                    }))
+                    .child(format!("{}启停", strategy.label())),
             );
         }
 
