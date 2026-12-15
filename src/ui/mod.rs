@@ -219,19 +219,40 @@ impl RootView {
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、命令或注册表路径"));
         let picker_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索扩展名"));
 
-        cx.subscribe_in(&query, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query_text = this.query.read(cx).value().to_string();
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &query,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
+                    this.query_text = this.query.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.query_text = this.query.read(cx).value().to_string();
+                    this.reload(cx);
+                }
+                _ => {}
+            },
+        )
         .detach();
 
-        cx.subscribe_in(&picker_query, window, |_, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &picker_query,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    let first = this.picker_rows.iter().skip(1).find_map(|row| row.clone());
+                    if let Some(variant) = first {
+                        this.variant = Some(variant.ext);
+                        this.picker_open = false;
+                        this.selected = None;
+                        this.reload(cx);
+                    }
+                }
+                _ => {}
+            },
+        )
         .detach();
 
         let mut counts = HashMap::new();
@@ -304,7 +325,6 @@ impl RootView {
         match page {
             Page::Scope(scope) => {
                 self.scope = scope;
-                self.query_text = String::new();
                 self.filter = Filter::All;
                 self.selected = None;
                 if scope.has_types() {
