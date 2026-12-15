@@ -485,6 +485,18 @@ fn tone_of(name: &str) -> f32 {
 }
 
 // 应用磁贴：按名称散列出色相，系统项固定为石墨灰，与原型 app-tile 一致。
+// 行首图标：优先显示从 exe / 注册表 Icon 提取的真实图标，取不到再退回字母磁贴。
+fn item_icon(item: &MenuEntry, size: f32) -> AnyElement {
+    if let Some(image) = crate::icons::load(item.icon.as_deref()) {
+        return gpui_kit::img(image)
+            .flex_none()
+            .w(px(size))
+            .h(px(size))
+            .into_any_element();
+    }
+    app_tile(&item.name, item.kind, size, size * 0.45).into_any_element()
+}
+
 fn app_tile(name: &str, kind: Source, size: f32, font: f32) -> Div {
     let radius = if size > 32.0 { 10.0 } else { 7.0 };
     let background = match kind {
@@ -1639,7 +1651,7 @@ impl RootView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(app_tile(&item.name, item.kind, 28., 12.5))
+                    .child(item_icon(item, 28.))
                     .child(
                         div()
                             .flex_1()
@@ -1809,7 +1821,7 @@ impl RootView {
                             .h(px(24.))
                             .px(px(6.))
                             .rounded(px(4.))
-                            .child(app_tile(&item.name, item.kind, 18., 9.5))
+                            .child(item_icon(item, 18.))
                             .child(
                                 div()
                                     .flex_1()
@@ -1940,7 +1952,7 @@ impl RootView {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(app_tile(&item.name, item.kind, 42., 17.))
+                            .child(item_icon(&item, 42.))
                             .child(
                                 div()
                                     .min_w_0()

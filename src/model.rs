@@ -185,6 +185,8 @@ pub struct MenuEntry {
     /// 系统保护项或只读来源（COM 处理程序）不允许改写。
     pub locked: bool,
     pub command: Option<String>,
+    /// 图标来源：注册表 Icon 值或可执行文件路径。
+    pub icon: Option<String>,
     pub location: Location,
     #[allow(dead_code)]
     pub raw_verb: Option<String>,

@@ -135,6 +135,7 @@ fn read_shell_key(machine: bool, shell_path: &str, scope: Scope, layer: &Layer) 
             kind: classify(machine, command.as_deref()),
             enabled: !disabled,
             locked: is_protected(&name),
+            icon: read_string(&child, "Icon").or_else(|| command.clone()),
             command,
             location: Location::Registry {
                 machine,
@@ -196,6 +197,7 @@ fn read_shellex(machine: bool, base_path: &str, scope: Scope, layer: &Layer) -> 
             kind: Source::ThirdParty,
             enabled: true,
             locked: true,
+            icon: dll.clone(),
             command: dll,
             location: Location::Registry {
                 machine,
@@ -501,6 +503,7 @@ fn scan_shortcut_dir(dir: Option<PathBuf>, scope: Scope) -> Vec<MenuEntry> {
             kind: Source::User,
             enabled: !disabled,
             locked: false,
+            icon: Some(path.display().to_string()),
             command: Some(path.display().to_string()),
             location: Location::File(path),
             raw_verb: None,
@@ -560,6 +563,7 @@ fn scan_winx() -> Vec<MenuEntry> {
                 kind: Source::System,
                 enabled: !disabled,
                 locked: false,
+                icon: Some(path.display().to_string()),
                 command: Some(path.display().to_string()),
                 location: Location::File(path),
                 raw_verb: None,
@@ -635,6 +639,7 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
             kind: Source::User,
             enabled: false,
             locked: false,
+            icon: Some(data.clone()),
             command: Some(data),
             location: Location::Registry {
                 machine: false,
@@ -665,6 +670,7 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
             kind: Source::ThirdParty,
             enabled: true,
             locked: false,
+            icon: command.clone(),
             command,
             location: Location::Registry {
                 machine,
@@ -848,6 +854,7 @@ fn openwith_entry(
         },
         enabled: true,
         locked: false,
+        icon: Some(exe.to_string()),
         command: Some(exe.to_string()),
         location: Location::Registry {
             machine: false,

@@ -98,7 +98,7 @@ fn relaunch_elevated() {
 
 fn main() {
     install_panic_log();
-    if !is_elevated() {
+    if !is_elevated() && std::env::var_os("CM_NO_ELEVATE").is_none() {
         relaunch_elevated();
         return;
     }
