@@ -282,8 +282,18 @@ impl RootView {
             _ => Scope::File,
         };
 
+        let debug_page = std::env::var("CM_DEBUG_PAGE").ok();
+        let start_page = match debug_page.as_deref() {
+            Some("review") => Page::Review,
+            Some("enhance") => Page::Enhance,
+            Some("rules") => Page::Rules,
+            Some("settings") => Page::Settings,
+            Some("about") => Page::About,
+            _ => Page::Scope(start_scope),
+        };
+
         let mut view = Self {
-            page: Page::Scope(start_scope),
+            page: start_page,
             scope: start_scope,
             variant: None,
             variants,
@@ -753,6 +763,7 @@ impl Render for RootView {
                     .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
                         match self.page {
                             Page::Scope(_) => self.scope_page(cx),
+                            Page::Review => self.review_page(cx),
                             page => self.pending_page(page, cx),
                         },
                     )),
@@ -908,7 +919,11 @@ impl RootView {
         );
 
         for page in [Page::Enhance, Page::Rules, Page::Review] {
-            let badge = if page == Page::Review { Some(3) } else { None };
+            let badge = if page == Page::Review {
+                Some(crate::backup::load().entries.len())
+            } else {
+                None
+            };
             scroll = scroll.child(self.nav_item(
                 page,
                 badge,
@@ -2278,6 +2293,209 @@ impl RootView {
                     .text_size(px(11.))
                     .text_color(text_1())
                     .child(value.to_string()),
+            )
+            .into_any_element()
+    }
+
+    // 待审核：列出备份文件里尚未恢复的条目，可逐条恢复或丢弃。
+    fn review_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let entries = crate::backup::load().entries;
+        let mut list = div()
+            .id("review-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col();
+
+        if entries.is_empty() {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .py(px(80.))
+                    .child(
+                        Icon::new(IconName::ShieldAlert)
+                            .size(px(28.))
+                            .text_color(text_3()),
+                    )
+                    .child(
+                        text("没有待恢复的条目")
+                            .text_size(px(13.))
+                            .text_color(text_2()),
+                    )
+                    .child(
+                        text("使用「备份启停」禁用条目后，原始数据会出现在这里等待恢复")
+                            .text_size(px(11.5))
+                            .text_color(text_3()),
+                    ),
+            );
+        } else {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(34.))
+                    .px(px(14.))
+                    .bg(layer_sunken())
+                    .border_b_1()
+                    .border_color(stroke())
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_3())
+                    .child(div().flex_1().child("名称"))
+                    .child(div().w(px(120.)).child("场景"))
+                    .child(div().w(px(150.)).child("停用时间"))
+                    .child(div().w(px(140.)).child("操作")),
+            );
+        }
+
+        for entry in entries {
+            let id_restore = entry.id.clone();
+            let id_drop = entry.id.clone();
+            let name = entry.name.clone();
+            let scope = entry.scope.clone();
+            let disabled_at = entry.disabled_at.clone();
+            let hive = entry.hive.clone();
+            let path = entry.path.clone();
+
+            list = list.child(
+                div()
+                    .id(format!("review-{}", entry.id))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(52.))
+                    .px(px(14.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(stroke())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().text_size(px(13.)).child(name))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(text_3())
+                                    .child(format!("{hive}\\{path}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .text_size(px(12.))
+                            .text_color(text_2())
+                            .child(scope),
+                    )
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .text_size(px(11.5))
+                            .text_color(text_3())
+                            .child(disabled_at),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .flex()
+                            .gap(px(6.))
+                            .child(button(
+                                "review-restore",
+                                "恢复",
+                                IconName::RotateCw,
+                                ButtonKind::Outline,
+                                cx.listener(move |this, _, _, cx| {
+                                    let target = this
+                                        .items
+                                        .iter()
+                                        .find(|item| item.id == id_restore)
+                                        .cloned();
+                                    let result = match target {
+                                        Some(item) => crate::registry::set_enabled(
+                                            &item,
+                                            true,
+                                            crate::backup::Strategy::Backup,
+                                        ),
+                                        None => crate::registry::restore_backup_entry(&id_restore),
+                                    };
+                                    match result {
+                                        Ok(()) => {
+                                            this.toast = Some("已恢复".to_string());
+                                            cx.notify();
+                                        }
+                                        Err(err) => {
+                                            this.toast = Some(format!("恢复失败：{err}"));
+                                            cx.notify();
+                                        }
+                                    }
+                                }),
+                            ))
+                            .child(button(
+                                "review-drop",
+                                "丢弃",
+                                IconName::X,
+                                ButtonKind::Subtle,
+                                cx.listener(move |this, _, _, cx| {
+                                    crate::backup::take(&id_drop);
+                                    this.toast = Some("已丢弃该备份".to_string());
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .px(px(28.))
+                    .pt(px(16.))
+                    .pb(px(14.))
+                    .child(
+                        text("待审核")
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        div()
+                            .mt(px(5.))
+                            .text_size(px(12.5))
+                            .text_color(text_2())
+                            .child("被程序改写过、等待确认恢复的菜单项"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .mx(px(28.))
+                    .mb(px(8.))
+                    .rounded(px(8.))
+                    .bg(layer())
+                    .border_1()
+                    .border_color(stroke())
+                    .shadow_sm()
+                    .overflow_hidden()
+                    .child(list),
             )
             .into_any_element()
     }

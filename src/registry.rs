@@ -1588,6 +1588,24 @@ fn set_open_with_enabled_backup(entry: &MenuEntry, enabled: bool) -> Result<()> 
     Ok(())
 }
 
+// 只凭备份记录恢复，不依赖当前扫描结果。
+pub fn restore_backup_entry(id: &str) -> Result<()> {
+    let record = crate::backup::take(id).context("备份文件里没有这条记录")?;
+    let machine = record.hive.eq_ignore_ascii_case("HKLM");
+    match record.payload {
+        crate::backup::Payload::RegistryKey { tree } => {
+            write_registry_tree(machine, &record.path, &tree)
+        }
+        crate::backup::Payload::RegistryValue { value_type, data } => {
+            let name = record.value_name.context("备份记录缺少值名")?;
+            write_registry_value(machine, &record.path, &name, &value_type, &data)
+        }
+        crate::backup::Payload::File { path } => {
+            std::fs::rename(format!("{path}.disabled"), &path).context("恢复文件失败")
+        }
+    }
+}
+
 /// 启用或禁用一条菜单项，只做可逆的登记改动。
 pub fn set_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Result<()> {
     if entry.scope == Scope::OpenWith {
