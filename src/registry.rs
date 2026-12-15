@@ -1533,7 +1533,6 @@ fn set_tree_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Res
                 id: entry.id.clone(),
                 scope: entry.scope.label().to_string(),
                 name: entry.name.clone(),
-                strategy,
                 disabled_at: timestamp(),
                 hive: if *machine {
                     "HKLM".into()
@@ -1576,7 +1575,6 @@ fn set_open_with_enabled_backup(entry: &MenuEntry, enabled: bool) -> Result<()> 
         id: entry.id.clone(),
         scope: entry.scope.label().to_string(),
         name: entry.name.clone(),
-        strategy: Strategy::Backup,
         disabled_at: timestamp(),
         hive: if *machine {
             "HKLM".into()

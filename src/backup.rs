@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-/// 停用一条菜单项后，原数据寄存在哪里。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 停用一条菜单项时使用的方式，只在操作时选择，不写进备份数据。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strategy {
     /// 传统方式：注册表项写 LegacyDisable，快捷方式加 .disabled 后缀，
     /// 会被删掉的注册表数据挪到本程序自己的注册表保留区。
@@ -68,7 +68,6 @@ pub struct BackupEntry {
     pub id: String,
     pub scope: String,
     pub name: String,
-    pub strategy: Strategy,
     pub disabled_at: String,
     /// 原登记位置：HKLM 或 HKCU 加路径；文件对象则为文件路径。
     pub hive: String,
