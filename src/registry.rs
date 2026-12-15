@@ -465,7 +465,7 @@ pub fn scan_scope(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
         Scope::WinX => items.extend(scan_winx()),
         Scope::New => items.extend(scan_new_menu()),
         Scope::Win11 => items.extend(scan_win11_menu()),
-        Scope::Custom => {}
+        Scope::Custom => items.extend(scan_custom()),
     }
 
     items
@@ -1139,12 +1139,72 @@ fn openwith_entry(
     }
 }
 
+/// 自定义项：本程序在四个场景下登记的菜单项。
+pub fn scan_custom() -> Vec<MenuEntry> {
+    let mut items = Vec::new();
+    for (scope_name, root) in [
+        ("文件", "Software\\Classes\\*\\shell"),
+        ("文件夹", "Software\\Classes\\Directory\\shell"),
+        (
+            "目录背景",
+            "Software\\Classes\\Directory\\Background\\shell",
+        ),
+        ("桌面背景", "Software\\Classes\\DesktopBackground\\shell"),
+    ] {
+        let Some(parent) = open_read(false, root) else {
+            continue;
+        };
+        for name in parent.enum_keys().flatten() {
+            let path = format!("{root}\\{name}");
+            let Some(key) = open_read(false, &path) else {
+                continue;
+            };
+            if key
+                .get_value::<String, _>("ContextMenuManagerCustom")
+                .is_err()
+            {
+                continue;
+            }
+            let command = key
+                .open_subkey_with_flags("command", KEY_READ)
+                .ok()
+                .and_then(|key| read_string(&key, ""));
+            items.push(MenuEntry {
+                id: format!("Custom::{scope_name}::{name}"),
+                scope: Scope::Custom,
+                layer: Layer::Section {
+                    title: format!("自定义项 · {scope_name}"),
+                    hint: format!("HKCU\\{root}"),
+                },
+                name: read_string(&key, "MUIVerb").unwrap_or_else(|| name.clone()),
+                kind: Source::User,
+                enabled: !has_value(&key, "LegacyDisable"),
+                locked: false,
+                icon: read_string(&key, "Icon").or_else(|| command.clone()),
+                command,
+                location: Location::Registry {
+                    machine: false,
+                    path,
+                },
+                raw_verb: Some(name),
+                related: Vec::new(),
+                extended: false,
+                submenu: false,
+                note: None,
+            });
+        }
+    }
+    items.sort_by(|left, right| left.name.cmp(&right.name));
+    items
+}
+
 /// 各场景的条目数，用于侧栏角标。
 pub fn count_scope(scope: Scope) -> usize {
     match scope {
         Scope::New => scan_new_menu().len(),
         Scope::Win11 => scan_win11_menu().len(),
-        Scope::OpenWith | Scope::Custom => 0,
+        Scope::OpenWith => 0,
+        Scope::Custom => scan_custom().len(),
         Scope::SendTo => scan_shortcut_dir(sendto_dir(), Scope::SendTo).len(),
         Scope::WinX => scan_winx().len(),
         _ => scan_scope(scope, None).len(),

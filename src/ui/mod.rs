@@ -214,6 +214,10 @@ pub struct RootView {
     strategy: crate::backup::Strategy,
     snapshots: Vec<crate::registry::Snapshot>,
     snapshot_open: bool,
+    add_open: bool,
+    add_name: Entity<InputState>,
+    add_command: Entity<InputState>,
+    add_scope: usize,
     detail_visible: bool,
     toast: Option<String>,
 }
@@ -279,6 +283,7 @@ impl RootView {
             Some("winx") => Scope::WinX,
             Some("win11") => Scope::Win11,
             Some("new") => Scope::New,
+            Some("custom") => Scope::Custom,
             _ => Scope::File,
         };
 
@@ -319,6 +324,12 @@ impl RootView {
             strategy: crate::backup::Strategy::Traditional,
             snapshots: crate::registry::list_snapshots(),
             snapshot_open: false,
+            add_open: false,
+            add_name: cx.new(|cx| InputState::new(window, cx).placeholder("菜单项名称")),
+            add_command: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("启动命令，例如 notepad.exe \"%1\"")
+            }),
+            add_scope: 0,
             detail_visible: true,
             toast: None,
         };
@@ -764,11 +775,15 @@ impl Render for RootView {
                         match self.page {
                             Page::Scope(_) => self.scope_page(cx),
                             Page::Review => self.review_page(cx),
-                            page => self.pending_page(page, cx),
+                            Page::Enhance => self.enhance_page(cx),
+                            Page::Rules => self.rules_page(cx),
+                            Page::Settings => self.settings_page(cx),
+                            Page::About => self.about_page(),
                         },
                     )),
             )
             .child(self.status_bar())
+            .when(self.add_open, |el| el.child(self.add_dialog(cx)))
             .when(self.snapshot_open, |el| el.child(self.snapshot_panel(cx)))
             .when_some(self.context_menu, |el, (x, y)| {
                 el.child(self.context_menu_panel(x, y, cx))
@@ -1227,7 +1242,7 @@ impl RootView {
                         IconName::Plus,
                         ButtonKind::Accent,
                         cx.listener(|this, _, _, cx| {
-                            this.toast = Some("自定义项将在后续版本开放".to_string());
+                            this.add_open = true;
                             cx.notify();
                         }),
                     ))
@@ -1893,14 +1908,18 @@ impl RootView {
     }
 
     fn empty_state(&self) -> AnyElement {
-        let note = self.scope.pending_note();
         let needs_variant = self.scope.has_types() && self.variant.is_none();
         let title = if needs_variant {
             "请选择文件类型"
-        } else if note.is_some() {
-            "本场景尚未接入数据"
+        } else if self.scope == Scope::Custom {
+            "还没有自定义项"
         } else {
             "没有找到匹配的菜单项"
+        };
+        let note = if self.scope == Scope::Custom {
+            Some("点右上角「添加菜单项」登记，随时可以移除")
+        } else {
+            self.scope.pending_note()
         };
 
         div()
@@ -2500,11 +2519,418 @@ impl RootView {
             .into_any_element()
     }
 
-    fn pending_page(&self, page: Page, _cx: &mut Context<Self>) -> AnyElement {
+    // 增强菜单：一键登记常用菜单项。
+    fn enhance_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div()
+            .id("enhance-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col();
+
+        for item in crate::tweaks::ENHANCEMENTS.iter() {
+            let enabled = item.enabled();
+            let id = item.id;
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .min_h(px(64.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(stroke())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                text(item.name)
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(text_3())
+                                    .child(item.desc),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(text_3())
+                                    .child(format!("HKCU\\{}", item.path)),
+                            ),
+                    )
+                    .child({
+                        let target = crate::tweaks::ENHANCEMENTS
+                            .iter()
+                            .find(|entry| entry.id == id)
+                            .map(|entry| entry.id);
+                        let enabled_now = enabled;
+                        div()
+                            .id(format!("enh-{id}"))
+                            .flex()
+                            .items_center()
+                            .w(px(40.))
+                            .h(px(20.))
+                            .px(px(3.))
+                            .rounded(px(10.))
+                            .bg(if enabled_now {
+                                accent()
+                            } else {
+                                rgba(0x0000004D)
+                            })
+                            .cursor_pointer()
+                            .when(enabled_now, |el| el.justify_end())
+                            .when(!enabled_now, |el| el.justify_start())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(target) = target else { return };
+                                let Some(entry) = crate::tweaks::ENHANCEMENTS
+                                    .iter()
+                                    .find(|entry| entry.id == target)
+                                else {
+                                    return;
+                                };
+                                match crate::tweaks::set_enhancement(entry, !enabled_now) {
+                                    Ok(()) => {
+                                        this.toast = Some(format!(
+                                            "已{}「{}」",
+                                            if enabled_now { "移除" } else { "添加" },
+                                            entry.name
+                                        ));
+                                    }
+                                    Err(err) => this.toast = Some(format!("操作失败：{err}")),
+                                }
+                                cx.notify();
+                            }))
+                            .child(div().size(px(14.)).rounded(px(7.)).bg(rgba(0xFFFFFFFF)))
+                    }),
+            );
+        }
+
+        self.standard_page(
+            "增强菜单",
+            "把多级级联菜单合并成单层，减少鼠标移动成本",
+            list,
+        )
+    }
+
+    // 其他规则：细粒度的注册表开关。
+    fn rules_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div()
+            .id("rules-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col();
+
+        for rule in crate::tweaks::RULES.iter() {
+            let enabled = rule.enabled();
+            let current = rule.current();
+            let id = rule.id;
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .min_h(px(64.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(stroke())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                text(rule.name)
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(text_3())
+                                    .child(rule.desc),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(text_3())
+                                    .child(format!(
+                                        "HKCU\\{}\\{} = {}",
+                                        rule.path,
+                                        rule.value,
+                                        if current.is_empty() {
+                                            "（未设置）"
+                                        } else {
+                                            &current
+                                        }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(text_2())
+                            .child(if enabled {
+                                rule.on_label
+                            } else {
+                                rule.off_label
+                            }),
+                    )
+                    .child({
+                        let enabled_now = enabled;
+                        div()
+                            .id(format!("rule-{id}"))
+                            .flex()
+                            .items_center()
+                            .w(px(40.))
+                            .h(px(20.))
+                            .px(px(3.))
+                            .rounded(px(10.))
+                            .bg(if enabled_now {
+                                accent()
+                            } else {
+                                rgba(0x0000004D)
+                            })
+                            .cursor_pointer()
+                            .when(enabled_now, |el| el.justify_end())
+                            .when(!enabled_now, |el| el.justify_start())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(rule) =
+                                    crate::tweaks::RULES.iter().find(|rule| rule.id == id)
+                                else {
+                                    return;
+                                };
+                                match crate::tweaks::set_rule(rule, !enabled_now) {
+                                    Ok(()) => this.toast = Some(format!("已切换「{}」", rule.name)),
+                                    Err(err) => this.toast = Some(format!("操作失败：{err}")),
+                                }
+                                cx.notify();
+                            }))
+                            .child(div().size(px(14.)).rounded(px(7.)).bg(rgba(0xFFFFFFFF)))
+                    }),
+            );
+        }
+
+        self.standard_page(
+            "其他规则",
+            "针对子菜单顺序、滚动、图标等细节的细粒度开关",
+            list,
+        )
+    }
+
+    // 设置：外观与策略。
+    fn settings_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = div()
+            .id("settings-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .p(px(16.));
+
+        body = body.child(self.setting_row(
+            "启停策略",
+            "传统方式用 LegacyDisable 与后缀改名；备份方式把原始数据存进 APPDATA 的 JSON",
+            {
+                let mut group = div().flex().gap(px(6.));
+                for strategy in [
+                    crate::backup::Strategy::Traditional,
+                    crate::backup::Strategy::Backup,
+                ] {
+                    let active = self.strategy == strategy;
+                    group = group.child(
+                        div()
+                            .id(format!("set-{}", strategy.label()))
+                            .h(px(26.))
+                            .px(px(10.))
+                            .rounded(px(13.))
+                            .flex()
+                            .items_center()
+                            .border_1()
+                            .border_color(if active { accent_stroke() } else { stroke() })
+                            .bg(if active { accent_bg() } else { transparent() })
+                            .text_size(px(12.))
+                            .text_color(if active { accent() } else { text_2() })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.strategy = strategy;
+                                cx.notify();
+                            }))
+                            .child(strategy.label()),
+                    );
+                }
+                group.into_any_element()
+            },
+        ));
+
+        body = body.child(
+            self.setting_row(
+                "备份文件",
+                "所有备份策略的原始数据都保存在这个文件里",
+                div()
+                    .text_size(px(11.))
+                    .text_color(text_2())
+                    .child(
+                        crate::backup::backup_path()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "找不到 APPDATA".to_string()),
+                    )
+                    .into_any_element(),
+            ),
+        );
+
+        let counts = crate::registry::list_snapshots().len();
+        body = body.child(
+            self.setting_row(
+                "场景快照",
+                "整树导出某个场景的注册表内容，便于批量回滚",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(text_2())
+                            .child(format!("已有 {counts} 份快照")),
+                    )
+                    .child(button(
+                        "settings-snapshot",
+                        "打开快照",
+                        IconName::RotateCw,
+                        ButtonKind::Outline,
+                        cx.listener(|this, _, _, cx| {
+                            this.snapshots = crate::registry::list_snapshots();
+                            this.snapshot_open = true;
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            ),
+        );
+
+        self.standard_page("设置", "外观、强调色、密度与备份策略", body)
+    }
+
+    fn setting_row(
+        &self,
+        title: &'static str,
+        desc: &'static str,
+        control: AnyElement,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(20.))
+            .p(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(stroke())
+            .bg(layer_strong())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        text(title)
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(text_3()).child(desc)),
+            )
+            .child(control)
+            .into_any_element()
+    }
+
+    // 关于：版本与说明。
+    fn about_page(&self) -> AnyElement {
+        let mut body = div().flex().flex_col().gap(px(14.)).p(px(18.));
+
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        gpui_kit::img(self.app_icon.clone())
+                            .flex_none()
+                            .w(px(56.))
+                            .h(px(56.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                text("右键菜单管理器")
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(text_3())
+                                    .child(concat!("版本 v", env!("CARGO_PKG_VERSION"))),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(text_2())
+                    .child("参考 BluePointLilac/ContextMenuManager 与 PLFJY/ContextMenuMgr 的功能结构，用 Rust 与 GPUI 实现。"),
+            )
+            .child(self.detail_field(
+                "数据位置",
+                &crate::backup::backup_path()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "找不到 APPDATA".to_string()),
+            ))
+            .child(self.detail_field(
+                "权限",
+                "启动时请求管理员权限，HKLM 与 HKCU 下的登记都能改写",
+            ))
+            .child(self.detail_field(
+                "安全说明",
+                "禁用一律可逆：传统方式写 LegacyDisable 或改后缀，备份方式把原始数据存入 JSON 后删除，可在待审核页恢复。",
+            ));
+
+        self.standard_page("关于", "版本信息与注册表操作说明", body)
+    }
+
+    // 统一的页面外壳，避免每个页面重复排版。
+    fn standard_page(
+        &self,
+        title: &'static str,
+        desc: &'static str,
+        body: impl IntoElement,
+    ) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .child(
                 div()
@@ -2515,17 +2941,16 @@ impl RootView {
                     .pt(px(16.))
                     .pb(px(14.))
                     .child(
-                        text(page.label())
+                        text(title)
                             .text_size(px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_1()),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         div()
                             .mt(px(5.))
                             .text_size(px(12.5))
                             .text_color(text_2())
-                            .child(page.desc()),
+                            .child(desc),
                     ),
             )
             .child(
@@ -2534,26 +2959,179 @@ impl RootView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .mb(px(20.))
                     .mx(px(28.))
+                    .mb(px(8.))
                     .rounded(px(8.))
                     .bg(layer())
                     .border_1()
                     .border_color(stroke())
                     .shadow_sm()
+                    .overflow_hidden()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    // 添加菜单项对话框。
+    fn add_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scopes = ["文件", "文件夹", "目录背景", "桌面背景"];
+        let mut scope_row = div().flex().gap(px(6.));
+        for (index, scope) in scopes.iter().enumerate() {
+            let active = self.add_scope == index;
+            scope_row = scope_row.child(
+                div()
+                    .id(format!("add-scope-{index}"))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded(px(13.))
+                    .flex()
                     .items_center()
-                    .justify_center()
-                    .gap(px(8.))
-                    .child(Icon::new(page.icon()).size(px(28.)).text_color(text_3()))
+                    .border_1()
+                    .border_color(if active { accent_stroke() } else { stroke() })
+                    .bg(if active { accent_bg() } else { transparent() })
+                    .text_size(px(12.))
+                    .text_color(if active { accent() } else { text_2() })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.add_scope = index;
+                        cx.notify();
+                    }))
+                    .child(*scope),
+            );
+        }
+
+        div()
+            .id("add-dialog")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000026))
+            .child(
+                div()
+                    .w(px(440.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .p(px(18.))
+                    .rounded(px(8.))
+                    .bg(layer_strong())
+                    .border_1()
+                    .border_color(stroke())
+                    .shadow_lg()
                     .child(
-                        text("这一页还没有接入功能")
-                            .text_size(px(13.))
-                            .text_color(text_2()),
+                        text("添加菜单项")
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
-                        text("当前版本已实现：菜单场景的注册表扫描、搜索筛选、启用与禁用改写")
+                        div()
                             .text_size(px(11.5))
-                            .text_color(text_3()),
+                            .text_color(text_3())
+                            .child("登记到 HKCU，可随时在「自定义项」中移除"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(text("名称").text_size(px(11.)).text_color(text_3()))
+                            .child(
+                                div()
+                                    .h(px(32.))
+                                    .px(px(9.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(stroke())
+                                    .bg(layer_strong())
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Input::new(&self.add_name)
+                                            .appearance(false)
+                                            .cleanable(false),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(text("启动命令").text_size(px(11.)).text_color(text_3()))
+                            .child(
+                                div()
+                                    .h(px(32.))
+                                    .px(px(9.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(stroke())
+                                    .bg(layer_strong())
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Input::new(&self.add_command)
+                                            .appearance(false)
+                                            .cleanable(false),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(text("作用范围").text_size(px(11.)).text_color(text_3()))
+                            .child(scope_row),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(button(
+                                "add-cancel",
+                                "取消",
+                                IconName::X,
+                                ButtonKind::Subtle,
+                                cx.listener(|this, _, _, cx| {
+                                    this.add_open = false;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(button(
+                                "add-confirm",
+                                "添加",
+                                IconName::Check,
+                                ButtonKind::Accent,
+                                cx.listener(|this, _, _, cx| {
+                                    let name = this.add_name.read(cx).value().to_string();
+                                    let command = this.add_command.read(cx).value().to_string();
+                                    if name.trim().is_empty() || command.trim().is_empty() {
+                                        this.toast = Some("名称与命令都不能为空".to_string());
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let scope = ["文件", "文件夹", "目录背景", "桌面背景"]
+                                        [this.add_scope]
+                                        .to_string();
+                                    let item = crate::tweaks::CustomItem {
+                                        name: name.trim().to_string(),
+                                        command: command.trim().to_string(),
+                                        scope,
+                                    };
+                                    match crate::tweaks::add_custom(&item) {
+                                        Ok(()) => {
+                                            this.toast = Some(format!("已添加「{}」", item.name));
+                                            this.add_open = false;
+                                        }
+                                        Err(err) => this.toast = Some(format!("添加失败：{err}")),
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
                     ),
             )
             .into_any_element()

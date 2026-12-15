@@ -90,7 +90,7 @@ impl Scope {
             Scope::New => None,
             Scope::OpenWith => None,
             Scope::Win11 => None,
-            Scope::Custom => Some("自定义项需要先在「添加菜单项」里登记，当前为空"),
+            Scope::Custom => None,
             _ => None,
         }
     }
