@@ -687,70 +687,19 @@ pub fn scan_openwith(ext: &str) -> Vec<MenuEntry> {
     items
 }
 
-/// 汇总所有扩展名的打开方式，按程序名去重。
+/// 汇总所有扩展名的打开方式，不合并同名程序，每条保留自己的格式与路径。
 pub fn scan_openwith_all() -> Vec<MenuEntry> {
-    let mut merged: Vec<(String, MenuEntry, Vec<(String, String)>)> = Vec::new();
+    let mut items = Vec::new();
     for variant in scan_variants() {
-        for entry in scan_openwith(&variant.ext) {
-            let key = entry.name.to_lowercase();
-            let source = match (&entry.location, &entry.raw_verb) {
-                (Location::Registry { path, .. }, Some(value)) => {
-                    Some((path.clone(), value.clone()))
-                }
-                _ => None,
-            };
-            let Some(source) = source else {
-                continue;
-            };
-            match merged.iter_mut().find(|(name, _, _)| *name == key) {
-                Some((_, _, sources)) => {
-                    if !sources.contains(&source) {
-                        sources.push(source);
-                    }
-                }
-                None => merged.push((key, entry, vec![source])),
-            }
-        }
+        items.extend(scan_openwith(&variant.ext));
     }
-
-    let layer = Layer::Section {
-        title: "全部格式汇总".to_string(),
-        hint: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\<ext>\\OpenWithList"
-            .to_string(),
-    };
-
-    let hidden = backup_sources();
-    let mut pairs: Vec<(usize, MenuEntry)> = merged
-        .into_iter()
-        .map(|(_, mut entry, sources)| {
-            let formats = sources.len();
-            let mut sources = sources;
-            let rest: Vec<(String, String)> = sources.split_off(1);
-            let primary = sources.first().cloned();
-            if let Some((source, value)) = primary.clone() {
-                let (machine, path) = decode_source(&source);
-                entry.location = Location::Registry { machine, path };
-                entry.raw_verb = Some(value);
-            }
-            let all_sources: Vec<(String, String)> = primary
-                .iter()
-                .cloned()
-                .chain(rest.iter().cloned())
-                .collect();
-            let disabled =
-                !all_sources.is_empty() && all_sources.iter().all(|source| hidden.contains(source));
-            if disabled {
-                entry.enabled = false;
-            }
-            entry.related = rest;
-            entry.locked = false;
-            entry.layer = layer.clone();
-            entry.note = Some(format!("登记在 {formats} 种格式下，取消会同时作用于全部"));
-            (formats, entry)
-        })
-        .collect();
-    pairs.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.name.cmp(&right.1.name)));
-    pairs.into_iter().map(|(_, entry)| entry).collect()
+    items.sort_by(|left, right| {
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.layer.title().cmp(&right.layer.title()))
+    });
+    items
 }
 
 fn open_with_list_path(ext_dotted: &str) -> Vec<(String, String)> {
@@ -908,24 +857,6 @@ fn backup_name(id: &str, index: usize) -> String {
     } else {
         format!("{base}_{index}")
     }
-}
-
-fn backup_sources() -> std::collections::HashSet<(String, String)> {
-    let mut set = std::collections::HashSet::new();
-    let Some(root) = open_read(false, BACKUP_ROOT) else {
-        return set;
-    };
-    for name in root.enum_keys().flatten() {
-        let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ) else {
-            continue;
-        };
-        let (Some(path), Some(value)) = (read_string(&key, "path"), read_string(&key, "value"))
-        else {
-            continue;
-        };
-        set.insert((path, value));
-    }
-    set
 }
 
 fn find_backup(path: &str, value: &str) -> Option<String> {
