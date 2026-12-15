@@ -34,8 +34,10 @@ fn main() {
         println!("cargo:warning=复制图标到临时目录失败，跳过嵌入");
         return;
     }
+
     let icon_literal = icon_copy.display().to_string().replace('\\', "\\\\");
-    if std::fs::write(&rc_file, format!("1 ICON \"{icon_literal}\"\n")).is_err() {
+    let rc_body = format!("1 ICON \"{icon_literal}\"\n");
+    if std::fs::write(&rc_file, rc_body).is_err() {
         println!("cargo:warning=写入 rc 脚本失败，跳过嵌入");
         return;
     }
@@ -48,6 +50,7 @@ fn main() {
 
     match output {
         Ok(out) if out.status.success() && res.exists() => {
+            // 清单交给链接器合并，直接塞进 res 会和 rustc 自带的清单重复。
             println!("cargo:rustc-link-arg-bins={}", res.display());
         }
         Ok(out) => {
