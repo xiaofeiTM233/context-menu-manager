@@ -1198,6 +1198,55 @@ pub fn scan_custom() -> Vec<MenuEntry> {
     items
 }
 
+/// 在注册表编辑器中定位到指定键；文件对象用资源管理器打开所在目录。
+pub fn reveal_location(location: &Location) -> Result<()> {
+    match location {
+        Location::Registry { machine, path } => {
+            let hive = if *machine {
+                "HKEY_LOCAL_MACHINE"
+            } else {
+                "HKEY_CURRENT_USER"
+            };
+            let prefix = regedit_root_name();
+            let last_key = format!("{prefix}\\{hive}\\{path}");
+            if let Ok(key) = hkcu()
+                .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Regedit")
+            {
+                let _ = key.0.set_value("LastKey", &last_key);
+            }
+            std::process::Command::new("regedit.exe")
+                .spawn()
+                .context("启动注册表编辑器失败")?;
+            Ok(())
+        }
+        Location::File(path) => {
+            let target = path.parent().unwrap_or(path);
+            std::process::Command::new("explorer.exe")
+                .arg(target)
+                .spawn()
+                .context("启动资源管理器失败")?;
+            Ok(())
+        }
+    }
+}
+
+// 注册表编辑器根节点的显示名随系统语言变化，先读已有 LastKey 的前缀，取不到时按中文系统处理。
+fn regedit_root_name() -> String {
+    if let Some(key) = open_read(
+        false,
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Regedit",
+    ) {
+        if let Some(last) = read_string(&key, "LastKey") {
+            if let Some((prefix, _)) = last.split_once('\\') {
+                if !prefix.is_empty() {
+                    return prefix.to_string();
+                }
+            }
+        }
+    }
+    "计算机".to_string()
+}
+
 /// 各场景的条目数，用于侧栏角标。
 pub fn count_scope(scope: Scope) -> usize {
     match scope {
@@ -1661,13 +1710,83 @@ pub fn restore_backup_entry(id: &str) -> Result<()> {
             write_registry_value(machine, &record.path, &name, &value_type, &data)
         }
         crate::backup::Payload::File { path } => {
+            if let Some(stored) = backup_file_location(&record.id) {
+                if stored.exists() {
+                    return std::fs::rename(&stored, &path).context("恢复文件失败");
+                }
+            }
             std::fs::rename(format!("{path}.disabled"), &path).context("恢复文件失败")
+        }
+    }
+}
+
+fn backup_file_location(id: &str) -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| {
+        dir.join("ContextMenuManager")
+            .join("files")
+            .join(backup_key_name(id))
+    })
+}
+
+// 备份策略下的停用：把原始数据导出到 backups.json，再从原位置删除。
+fn disable_with_backup(entry: &MenuEntry) -> Result<()> {
+    if entry.scope == Scope::OpenWith {
+        return set_open_with_enabled_backup(entry, false);
+    }
+
+    match &entry.location {
+        Location::Registry { machine, path } => {
+            let tree = dump_registry_tree(*machine, path)?;
+            crate::backup::record(crate::backup::BackupEntry {
+                id: entry.id.clone(),
+                scope: entry.scope.label().to_string(),
+                name: entry.name.clone(),
+                disabled_at: timestamp(),
+                hive: if *machine {
+                    "HKLM".into()
+                } else {
+                    "HKCU".into()
+                },
+                path: path.clone(),
+                value_name: None,
+                payload: crate::backup::Payload::RegistryKey { tree },
+            })?;
+            delete_registry_key(*machine, path)
+        }
+        Location::File(path) => {
+            let stored = backup_file_location(&entry.id).context("找不到 APPDATA 目录")?;
+            if let Some(parent) = stored.parent() {
+                std::fs::create_dir_all(parent).context("创建备份目录失败")?;
+            }
+            std::fs::rename(path, &stored).context("移动文件到备份目录失败")?;
+            crate::backup::record(crate::backup::BackupEntry {
+                id: entry.id.clone(),
+                scope: entry.scope.label().to_string(),
+                name: entry.name.clone(),
+                disabled_at: timestamp(),
+                hive: "FILE".into(),
+                path: path.display().to_string(),
+                value_name: None,
+                payload: crate::backup::Payload::File {
+                    path: path.display().to_string(),
+                },
+            })
         }
     }
 }
 
 /// 启用或禁用一条菜单项，只做可逆的登记改动。
 pub fn set_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Result<()> {
+    if strategy == Strategy::Backup {
+        if enabled {
+            if crate::backup::find(&entry.id).is_some() {
+                return restore_backup_entry(&entry.id);
+            }
+            // 没有备份记录（比如用传统方式停用的），退回传统启用逻辑。
+        } else {
+            return disable_with_backup(entry);
+        }
+    }
     if entry.scope == Scope::OpenWith {
         return set_open_with_enabled(entry, enabled, strategy);
     }

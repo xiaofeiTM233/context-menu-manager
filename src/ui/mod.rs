@@ -414,6 +414,77 @@ impl RootView {
         cx.notify();
     }
 
+    // 只对当前筛选后可见的条目执行批量启停。
+    // 当前场景在注册表 / 文件系统里的位置，供「打开注册表位置」使用。
+    fn current_scope_location(&self) -> crate::model::Location {
+        if self.scope == Scope::OpenWith {
+            if let Some(ext) = self.variant.clone() {
+                return crate::model::Location::Registry {
+                    machine: false,
+                    path: format!(
+                        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithList"
+                    ),
+                };
+            }
+        }
+        if self.scope == Scope::SendTo {
+            if let Some(dir) = registry::sendto_dir() {
+                return crate::model::Location::File(dir);
+            }
+        }
+        if self.scope == Scope::WinX {
+            if let Some(local) = dirs::data_local_dir() {
+                return crate::model::Location::File(local.join("Microsoft\\Windows\\WinX"));
+            }
+        }
+        let root = self.scope.root_path();
+        let (hive, rest) = match root.split_once('\\') {
+            Some((hive, rest)) => (hive, rest),
+            None => (root, ""),
+        };
+        let machine = matches!(hive, "HKLM" | "HKCR");
+        let path = if hive == "HKCR" {
+            format!("Classes\\{rest}")
+        } else {
+            rest.to_string()
+        };
+        crate::model::Location::Registry { machine, path }
+    }
+
+    fn batch_visible(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let targets: Vec<MenuEntry> = self
+            .visible_items()
+            .into_iter()
+            .filter(|item| !item.locked && item.enabled != enabled)
+            .collect();
+        if targets.is_empty() {
+            self.toast = Some("当前没有需要切换的条目".to_string());
+            cx.notify();
+            return;
+        }
+
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for item in &targets {
+            match registry::set_enabled(item, enabled, self.strategy) {
+                Ok(()) => ok += 1,
+                Err(_) => failed += 1,
+            }
+        }
+
+        self.toast = Some(if failed == 0 {
+            format!("已{} {ok} 项", if enabled { "启用" } else { "禁用" })
+        } else {
+            format!(
+                "已{} {ok} 项，{failed} 项失败",
+                if enabled { "启用" } else { "禁用" }
+            )
+        });
+        self.multi.clear();
+        self.context_menu = None;
+        self.reload(cx);
+    }
+
     fn batch_set(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let targets: Vec<MenuEntry> = self
             .items
@@ -1347,8 +1418,7 @@ impl RootView {
                     .cursor_pointer()
                     .hover(|s| s.bg(hover()).text_color(text_1()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.toast = Some("批量启用将在后续版本开放".to_string());
-                        cx.notify();
+                        this.batch_visible(true, cx);
                     }))
                     .child("全部启用"),
             )
@@ -1363,8 +1433,7 @@ impl RootView {
                     .cursor_pointer()
                     .hover(|s| s.bg(hover()).text_color(text_1()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.toast = Some("批量禁用将在后续版本开放".to_string());
-                        cx.notify();
+                        this.batch_visible(false, cx);
                     }))
                     .child("全部禁用"),
             );
@@ -2097,7 +2166,8 @@ impl RootView {
                                     .child("禁用只写入 LegacyDisable，不删除任何注册表键，随时可以恢复。"),
                             ),
                     )
-                    .child(
+                    .child({
+                        let scope_location = self.current_scope_location();
                         div()
                             .flex()
                             .gap(px(8.))
@@ -2106,9 +2176,14 @@ impl RootView {
                                 "打开注册表位置",
                                 IconName::ExternalLink,
                                 ButtonKind::Subtle,
-                                cx.listener(|this, _, _, cx| {
-                                    this.toast = Some("打开注册表位置将在后续版本接入".to_string());
-                                    cx.notify();
+                                cx.listener(move |this, _, _, cx| {
+                                    match registry::reveal_location(&scope_location) {
+                                        Ok(()) => {}
+                                        Err(err) => {
+                                            this.toast = Some(format!("打开失败：{err}"));
+                                            cx.notify();
+                                        }
+                                    }
                                 }),
                             ))
                             .child(button(
@@ -2121,8 +2196,8 @@ impl RootView {
                                     this.snapshot_open = !this.snapshot_open;
                                     cx.notify();
                                 }),
-                            )),
-                    );
+                            ))
+                    });
             }
             Some(item) => {
                 let (fg, bg, border) = tag_colors(item.kind);
@@ -2257,6 +2332,49 @@ impl RootView {
                             ButtonKind::Outline,
                             cx.listener(move |this, _, _, cx| this.toggle(&item.id, cx)),
                         ))
+                        .when(item.scope == Scope::Custom, |el| {
+                            let remove_path = match &item.location {
+                                crate::model::Location::Registry { path, .. } => path.clone(),
+                                crate::model::Location::File(path) => path.display().to_string(),
+                            };
+                            el.child(button(
+                                "remove-custom",
+                                "移除",
+                                IconName::X,
+                                ButtonKind::Subtle,
+                                cx.listener(move |this, _, _, cx| {
+                                    match registry::delete_registry_key(false, &remove_path) {
+                                        Ok(()) => {
+                                            this.toast = Some("已移除自定义项".to_string());
+                                            this.selected = None;
+                                            this.reload(cx);
+                                        }
+                                        Err(err) => {
+                                            this.toast = Some(format!("移除失败：{err}"));
+                                            cx.notify();
+                                        }
+                                    }
+                                }),
+                            ))
+                        })
+                        .child({
+                            let location = item.location.clone();
+                            button(
+                                "open-item-location",
+                                "打开位置",
+                                IconName::ExternalLink,
+                                ButtonKind::Subtle,
+                                cx.listener(move |this, _, _, cx| match registry::reveal_location(
+                                    &location,
+                                ) {
+                                    Ok(()) => {}
+                                    Err(err) => {
+                                        this.toast = Some(format!("打开失败：{err}"));
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                        })
                         .child({
                             let path = item.location.display();
                             button(
