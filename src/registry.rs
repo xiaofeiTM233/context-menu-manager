@@ -468,7 +468,96 @@ pub fn scan_scope(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
         Scope::Custom => items.extend(scan_custom()),
     }
 
+    // 停用后原位置已经没有该条目，需要从备份里补回来，界面才能继续显示与恢复。
+    for entry in backup_hidden_entries(scope, ext) {
+        if !items.iter().any(|item| item.id == entry.id) {
+            items.push(entry);
+        }
+    }
+
     items
+}
+
+// 从备份记录还原出停用条目的展示形态。
+fn backup_hidden_entries(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
+    let label = scope.label();
+    let mut items = Vec::new();
+    for record in crate::backup::load().entries {
+        if record.scope != label {
+            continue;
+        }
+        if scope == Scope::OpenWith {
+            if let Some(ext) = ext {
+                if !record.path.contains(ext) && !record.id.contains(ext) {
+                    continue;
+                }
+            }
+        }
+        if scope == Scope::File {
+            match ext {
+                Some(ext) => {
+                    let perceived = perceived_of(ext);
+                    let progid = progid_of(ext);
+                    let related = record.path.contains(ext)
+                        || (!perceived.is_empty()
+                            && record
+                                .path
+                                .contains(&format!("SystemFileAssociations\\{perceived}")))
+                        || (!progid.is_empty() && record.path.contains(&progid));
+                    if !related {
+                        continue;
+                    }
+                }
+                None => {
+                    if !record.path.contains("\\*\\") {
+                        continue;
+                    }
+                }
+            }
+        }
+        let location = if record.hive.eq_ignore_ascii_case("FILE") {
+            Location::File(PathBuf::from(&record.path))
+        } else {
+            Location::Registry {
+                machine: record.hive.eq_ignore_ascii_case("HKLM"),
+                path: record.path.clone(),
+            }
+        };
+        let command = match &record.payload {
+            crate::backup::Payload::RegistryValue { data, .. } => Some(data.clone()),
+            crate::backup::Payload::RegistryKey { tree } => tree_command(tree),
+            crate::backup::Payload::File { path } => Some(path.clone()),
+        };
+        items.push(MenuEntry {
+            id: record.id.clone(),
+            scope,
+            layer: Layer::Section {
+                title: "已备份停用".to_string(),
+                hint: "%APPDATA%\\ContextMenuManager\\backups.json".to_string(),
+            },
+            name: record.name.clone(),
+            kind: Source::User,
+            enabled: false,
+            locked: false,
+            icon: command.clone(),
+            command,
+            location,
+            raw_verb: record.value_name.clone(),
+            related: Vec::new(),
+            extended: false,
+            submenu: false,
+            note: Some("已通过备份停用，勾选即可恢复".to_string()),
+        });
+    }
+    items
+}
+
+fn tree_command(tree: &crate::backup::RegTree) -> Option<String> {
+    tree.children
+        .iter()
+        .find(|node| node.name.eq_ignore_ascii_case("command"))
+        .and_then(|node| node.tree.values.iter().find(|value| value.name.is_empty()))
+        .map(|value| value.data.clone())
 }
 
 pub fn sendto_dir() -> Option<PathBuf> {
@@ -855,12 +944,65 @@ fn copy_tree(src: &RegKey, dst: &RegKey) -> Result<()> {
     Ok(())
 }
 
-fn backup_tree(machine: bool, path: &str, id: &str) -> Result<()> {
+const TREE_META: &str = "Software\\ContextMenuManager\\TreeBackupMeta";
+
+fn backup_tree(machine: bool, path: &str, id: &str, name: &str) -> Result<()> {
     let source = open_read(machine, path).context("读取待备份的注册表键失败")?;
     let store = hkcu()
         .create_subkey(&format!("{TREE_BACKUP}\\{}", backup_key_name(id)))?
         .0;
-    copy_tree(&source, &store)
+    copy_tree(&source, &store)?;
+    let meta = hkcu()
+        .create_subkey(&format!("{TREE_META}\\{}", backup_key_name(id)))?
+        .0;
+    meta.set_value("id", &id)?;
+    meta.set_value("path", &path)?;
+    meta.set_value("name", &name)?;
+    meta.set_value("machine", &(machine as u32))?;
+    Ok(())
+}
+
+// 传统方式停用的 Win11 条目：从元数据里还原出展示用的条目。
+fn tree_backed_up_entries() -> Vec<MenuEntry> {
+    let Some(root) = open_read(false, TREE_META) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for key_name in root.enum_keys().flatten() {
+        let Ok(key) = root.open_subkey_with_flags(&key_name, KEY_READ) else {
+            continue;
+        };
+        let Some(id) = read_string(&key, "id") else {
+            continue;
+        };
+        let Some(path) = read_string(&key, "path") else {
+            continue;
+        };
+        let name = read_string(&key, "name").unwrap_or_default();
+        let machine = key.get_value::<u32, _>("machine").unwrap_or(1) == 1;
+        items.push(MenuEntry {
+            id,
+            scope: Scope::Win11,
+            layer: Layer::Section {
+                title: "打包应用菜单".to_string(),
+                hint: "HKLM\\Software\\Classes\\PackagedCom\\Package\\<Package>\\Class\\<CLSID>"
+                    .to_string(),
+            },
+            name,
+            kind: Source::Packaged,
+            enabled: false,
+            locked: false,
+            command: None,
+            icon: None,
+            location: Location::Registry { machine, path },
+            raw_verb: None,
+            related: Vec::new(),
+            extended: false,
+            submenu: false,
+            note: Some("已通过传统方式停用，勾选即可恢复".to_string()),
+        });
+    }
+    items
 }
 
 fn restore_tree(machine: bool, path: &str, id: &str, strategy: Strategy) -> Result<()> {
@@ -880,6 +1022,7 @@ fn restore_tree(machine: bool, path: &str, id: &str, strategy: Strategy) -> Resu
     let target = base.create_subkey(path)?.0;
     copy_tree(&store, &target)?;
     let _ = hkcu().delete_subkey_all(format!("{TREE_BACKUP}\\{id}"));
+    let _ = hkcu().delete_subkey_all(format!("{TREE_META}\\{id}"));
     Ok(())
 }
 
@@ -1002,6 +1145,12 @@ pub fn scan_win11_menu() -> Vec<MenuEntry> {
                 submenu: false,
                 note: Some(format!("所属包：{package}")),
             });
+        }
+    }
+
+    for entry in tree_backed_up_entries() {
+        if !items.iter().any(|item| item.id == entry.id) {
+            items.push(entry);
         }
     }
 
@@ -1635,7 +1784,7 @@ fn set_tree_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Res
     }
 
     match strategy {
-        Strategy::Traditional => backup_tree(*machine, path, &entry.id)?,
+        Strategy::Traditional => backup_tree(*machine, path, &entry.id, &entry.name)?,
         Strategy::Backup => {
             let tree = dump_registry_tree(*machine, path)?;
             crate::backup::record(crate::backup::BackupEntry {
@@ -1777,15 +1926,17 @@ fn disable_with_backup(entry: &MenuEntry) -> Result<()> {
 
 /// 启用或禁用一条菜单项，只做可逆的登记改动。
 pub fn set_enabled(entry: &MenuEntry, enabled: bool, strategy: Strategy) -> Result<()> {
+    if enabled && crate::backup::find(&entry.id).is_some() {
+        return restore_backup_entry(&entry.id);
+    }
+    // 没有备份记录（比如用传统方式停用的），启用时一律退回传统逻辑。
+    let strategy = if enabled {
+        Strategy::Traditional
+    } else {
+        strategy
+    };
     if strategy == Strategy::Backup {
-        if enabled {
-            if crate::backup::find(&entry.id).is_some() {
-                return restore_backup_entry(&entry.id);
-            }
-            // 没有备份记录（比如用传统方式停用的），退回传统启用逻辑。
-        } else {
-            return disable_with_backup(entry);
-        }
+        return disable_with_backup(entry);
     }
     if entry.scope == Scope::OpenWith {
         return set_open_with_enabled(entry, enabled, strategy);
