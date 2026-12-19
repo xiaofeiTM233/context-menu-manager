@@ -854,6 +854,20 @@ impl Render for RootView {
                     )),
             )
             .child(self.status_bar())
+            .when(self.picker_open || self.context_menu.is_some(), |el| {
+                el.child(
+                    div()
+                        .id("popup-backdrop")
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.picker_open = false;
+                            this.context_menu = None;
+                            cx.notify();
+                        })),
+                )
+            })
             .when(self.add_open, |el| el.child(self.add_dialog(cx)))
             .when(self.snapshot_open, |el| el.child(self.snapshot_panel(cx)))
             .when_some(self.context_menu, |el, (x, y)| {
