@@ -475,10 +475,18 @@ pub fn scan_scope(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
         }
     }
 
-    items
+    // 合并后重新按分组归拢，避免同层条目在列表里出现第二个同名分组。
+    let mut buckets: Vec<(Layer, Vec<MenuEntry>)> = Vec::new();
+    for item in items {
+        match buckets.iter_mut().find(|(layer, _)| *layer == item.layer) {
+            Some((_, bucket)) => bucket.push(item),
+            None => buckets.push((item.layer.clone(), vec![item])),
+        }
+    }
+    buckets.into_iter().flat_map(|(_, bucket)| bucket).collect()
 }
 
-// 从备份记录还原出停用条目的展示形态。
+// 从备份记录还原出停用条目的展示形态，分组与正常扫描结果保持一致。
 fn backup_hidden_entries(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
     let label = scope.label();
     let mut items = Vec::new();
@@ -528,15 +536,22 @@ fn backup_hidden_entries(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
             crate::backup::Payload::RegistryKey { tree } => tree_command(tree),
             crate::backup::Payload::File { path } => Some(path.clone()),
         };
+        let kind = if command
+            .as_deref()
+            .is_some_and(|value| value.to_ascii_lowercase().contains("program files"))
+        {
+            Source::ThirdParty
+        } else if record.hive.eq_ignore_ascii_case("HKLM") {
+            Source::System
+        } else {
+            Source::User
+        };
         items.push(MenuEntry {
             id: record.id.clone(),
             scope,
-            layer: Layer::Section {
-                title: "已备份停用".to_string(),
-                hint: "%APPDATA%\\ContextMenuManager\\backups.json".to_string(),
-            },
+            layer: layer_from_backup(scope, &record),
             name: record.name.clone(),
-            kind: Source::User,
+            kind,
             enabled: false,
             locked: false,
             icon: command.clone(),
@@ -546,10 +561,54 @@ fn backup_hidden_entries(scope: Scope, ext: Option<&str>) -> Vec<MenuEntry> {
             related: Vec::new(),
             extended: false,
             submenu: false,
-            note: Some("已通过备份停用，勾选即可恢复".to_string()),
+            note: None,
         });
     }
     items
+}
+
+// 备份记录只保存登记位置，分组信息从 id 与路径里还原成与扫描一致的形态。
+fn layer_from_backup(scope: Scope, record: &crate::backup::BackupEntry) -> Layer {
+    let parts: Vec<&str> = record.id.split("::").collect();
+    if scope == Scope::File && parts.len() >= 2 {
+        let title = parts[1];
+        if title.starts_with("全局") {
+            return Layer::Global;
+        }
+        if let Some(perceived) = title.strip_prefix("感知类型 · ") {
+            return Layer::Perceived(perceived.to_string());
+        }
+        if let Some(format) = title.strip_prefix("该格式 · ") {
+            return Layer::Format(format.to_string());
+        }
+    }
+    if scope == Scope::OpenWith {
+        let ext = parts.get(2).copied().unwrap_or_default();
+        if record.id.starts_with("OpenWith::ProgID::") {
+            return Layer::Section {
+                title: format!("ProgID 关联 · {ext}"),
+                hint: format!("HKCU\\{CLASSES}\\{ext}\\OpenWithProgids"),
+            };
+        }
+        return Layer::Section {
+            title: format!("候补程序 · {ext}"),
+            hint: format!(
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithList"
+            ),
+        };
+    }
+    match scope {
+        Scope::Win11 => Layer::Section {
+            title: "打包应用菜单".to_string(),
+            hint: "HKLM\\Software\\Classes\\PackagedCom\\Package\\<Package>\\Class\\<CLSID>"
+                .to_string(),
+        },
+        Scope::New => Layer::Section {
+            title: "新建模板".to_string(),
+            hint: "HKCR\\<ext>\\ShellNew".to_string(),
+        },
+        _ => Layer::Global,
+    }
 }
 
 fn tree_command(tree: &crate::backup::RegTree) -> Option<String> {
