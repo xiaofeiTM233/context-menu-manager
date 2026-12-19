@@ -6,7 +6,8 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 /// 停用一条菜单项时使用的方式，只在操作时选择，不写进备份数据。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Strategy {
     /// 传统方式：注册表项写 LegacyDisable，快捷方式加 .disabled 后缀，
     /// 会被删掉的注册表数据挪到本程序自己的注册表保留区。
@@ -101,6 +102,54 @@ impl Default for BackupFile {
 /// 备份文件位置：%APPDATA%\ContextMenuManager\backups.json
 pub fn backup_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("ContextMenuManager").join("backups.json"))
+}
+
+/// 设置文件位置：%APPDATA%\ContextMenuManager\settings.json
+pub fn settings_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("ContextMenuManager").join("settings.json"))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default = "default_strategy")]
+    pub strategy: Strategy,
+}
+
+fn default_strategy() -> Strategy {
+    Strategy::Traditional
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            strategy: default_strategy(),
+        }
+    }
+}
+
+pub fn load_settings() -> Settings {
+    let Some(path) = settings_path() else {
+        return Settings::default();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Settings::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+pub fn save_settings(settings: &Settings) -> Result<()> {
+    let path = settings_path().context("找不到 APPDATA 目录")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).context("创建配置目录失败")?;
+    }
+    let text = serde_json::to_vec_pretty(settings).context("序列化设置失败")?;
+    std::fs::write(&path, text).context("写入设置文件失败")
+}
+
+pub fn save_strategy(strategy: Strategy) -> Result<()> {
+    let mut settings = load_settings();
+    settings.strategy = strategy;
+    save_settings(&settings)
 }
 
 pub fn load() -> BackupFile {

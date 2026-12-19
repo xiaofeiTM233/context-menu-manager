@@ -321,7 +321,7 @@ impl RootView {
             selected: None,
             multi: std::collections::HashSet::new(),
             context_menu: None,
-            strategy: crate::backup::Strategy::Traditional,
+            strategy: crate::backup::load_settings().strategy,
             snapshots: crate::registry::list_snapshots(),
             snapshot_open: false,
             add_open: false,
@@ -2873,6 +2873,7 @@ impl RootView {
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.strategy = strategy;
+                                let _ = crate::backup::save_strategy(strategy);
                                 cx.notify();
                             }))
                             .child(strategy.label()),

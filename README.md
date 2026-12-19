@@ -57,6 +57,7 @@ Windows 右键菜单管理器，用于扫描、查看并启用或禁用资源管
 | 路径 | 用途 |
 | :-- | :-- |
 | `%APPDATA%\ContextMenuManager\backups.json` | 备份启停保存的全部停用记录与原始数据，恢复时从这里取回 |
+| `%APPDATA%\ContextMenuManager\settings.json` | 设置项（当前只有启停策略），重启后保持 |
 | `%APPDATA%\ContextMenuManager\files\` | 备份启停移出的快捷方式文件 |
 | `%APPDATA%\ContextMenuManager\snapshots\` | 场景快照 JSON 文件 |
 | `%TEMP%\context-menu-manager-crash.log` | 崩溃日志（无控制台窗口时记录 panic 信息） |
