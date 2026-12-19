@@ -1384,36 +1384,6 @@ impl RootView {
             );
         }
 
-        // 启停策略：传统方式与统一备份两种，随时可切换。
-        for strategy in [
-            crate::backup::Strategy::Traditional,
-            crate::backup::Strategy::Backup,
-        ] {
-            let active = self.strategy == strategy;
-            row = row.child(
-                div()
-                    .id(strategy.label())
-                    .h(px(24.))
-                    .px(px(9.))
-                    .rounded(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .border_1()
-                    .border_color(if active { accent_stroke() } else { stroke() })
-                    .bg(if active { accent_bg() } else { transparent() })
-                    .text_size(px(11.5))
-                    .text_color(if active { accent() } else { text_2() })
-                    .cursor_pointer()
-                    .hover(move |style| if active { style } else { style.bg(hover()) })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.strategy = strategy;
-                        cx.notify();
-                    }))
-                    .child(format!("{}启停", strategy.label())),
-            );
-        }
-
         row = row
             .child(div().flex_1())
             .child(
