@@ -576,12 +576,13 @@ fn backup_hidden_entries(scope: Scope, ext: Option<&str>, every_type: bool) -> V
                 path: record.path.clone(),
             }
         };
-        let command = match &record.payload {
+        let mut command = match &record.payload {
             crate::backup::Payload::RegistryValue { data, .. } => Some(data.clone()),
             crate::backup::Payload::RegistryKey { tree } => tree_command(tree),
             crate::backup::Payload::File { path } => Some(path.clone()),
         };
-        let kind = if scope == Scope::OpenWith {
+        let mut icon = command.clone();
+        let mut kind = if scope == Scope::OpenWith {
             open_with_source(&record.path, command.as_deref().unwrap_or_default())
         } else if command
             .as_deref()
@@ -593,6 +594,17 @@ fn backup_hidden_entries(scope: Scope, ext: Option<&str>, every_type: bool) -> V
         } else {
             Source::User
         };
+        // 打开方式备份保存的是登记值的数据而非启动命令，补回时按登记类型重新解析，展示才与启用时一致
+        if scope == Scope::OpenWith {
+            let machine = record.hive.eq_ignore_ascii_case("HKLM");
+            if let Some((resolved, resolved_icon, resolved_kind)) =
+                open_with_display(&record.id, machine)
+            {
+                command = resolved;
+                icon = resolved_icon;
+                kind = resolved_kind;
+            }
+        }
         items.push(MenuEntry {
             id: record.id.clone(),
             scope,
@@ -601,7 +613,7 @@ fn backup_hidden_entries(scope: Scope, ext: Option<&str>, every_type: bool) -> V
             kind,
             enabled: false,
             locked: false,
-            icon: command.clone(),
+            icon,
             command,
             location,
             raw_verb: record.value_name.clone(),
@@ -612,6 +624,34 @@ fn backup_hidden_entries(scope: Scope, ext: Option<&str>, every_type: bool) -> V
         });
     }
     items
+}
+
+// 按登记类型从注册表重新解析停用的打开方式条目的启动命令、图标与来源，ProgID 与 Assoc 的值名或数据是 ProgID 而非命令
+fn open_with_display(id: &str, machine: bool) -> Option<(Option<String>, Option<String>, Source)> {
+    let parts: Vec<&str> = id.split("::").collect();
+    let key = parts.get(3).copied()?;
+    match parts.get(1).copied()? {
+        "ProgID" | "Assoc" => {
+            let info = progid_info(key, machine);
+            let kind = if info.packaged {
+                Source::Packaged
+            } else {
+                Source::ThirdParty
+            };
+            Some((info.command, info.icon, kind))
+        }
+        "Supported" => {
+            let base = format!("{CLASSES}\\Applications\\{key}");
+            let command = open_read(machine, &format!("{base}\\shell\\open\\command"))
+                .and_then(|opened| read_string(&opened, ""))
+                .unwrap_or_else(|| key.to_string());
+            let icon = open_read(machine, &format!("{base}\\DefaultIcon"))
+                .and_then(|opened| read_string(&opened, ""))
+                .unwrap_or_else(|| command.clone());
+            Some((Some(command.clone()), Some(icon), source_for_exe(&command)))
+        }
+        _ => None,
+    }
 }
 
 // 备份记录只保存登记位置，分组信息从 id 与路径里还原成与扫描一致的形态。

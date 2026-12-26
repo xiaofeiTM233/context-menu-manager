@@ -583,6 +583,11 @@ impl RootView {
                     return true;
                 }
                 item.name.to_lowercase().contains(&needle)
+                    // 值名本身常是程序标识，例如 OpenWithProgids 下的 Zed.ascx，只搜名称与命令会漏掉这类条目
+                    || item
+                        .raw_verb
+                        .as_deref()
+                        .is_some_and(|verb| verb.to_lowercase().contains(&needle))
                     || item
                         .command
                         .as_deref()
