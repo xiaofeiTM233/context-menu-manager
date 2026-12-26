@@ -51,7 +51,17 @@ fn main() {
     match output {
         Ok(out) if out.status.success() && res.exists() => {
             // 清单交给链接器合并，直接塞进 res 会和 rustc 自带的清单重复。
-            println!("cargo:rustc-link-arg-bins={}", res.display());
+            let Ok(out_dir) = std::env::var("OUT_DIR") else {
+                println!("cargo:warning=缺少 OUT_DIR，跳过图标嵌入");
+                return;
+            };
+            // 系统临时目录会被清理，链接输入放到 cargo 的输出目录，与构建缓存同生命周期
+            let linked = PathBuf::from(out_dir).join("icon.res");
+            if let Err(err) = std::fs::copy(&res, &linked) {
+                println!("cargo:warning=复制图标资源失败，跳过嵌入：{err}");
+                return;
+            }
+            println!("cargo:rustc-link-arg-bins={}", linked.display());
         }
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
