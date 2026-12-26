@@ -49,11 +49,11 @@ fn scan_finds_then_toggles_then_restores() {
         "应当读到启动命令"
     );
 
-    registry::set_enabled(&entry, false).expect("禁用失败");
+    registry::set_enabled(&entry, false, registry::Strategy::Traditional).expect("禁用失败");
     let disabled = find_test_item().expect("禁用后仍应被扫描到");
     assert!(!disabled.enabled, "禁用后扫描结果应为未启用");
 
-    registry::set_enabled(&disabled, true).expect("恢复失败");
+    registry::set_enabled(&disabled, true, registry::Strategy::Traditional).expect("恢复失败");
     let restored = find_test_item().expect("恢复后仍应被扫描到");
     assert!(restored.enabled, "恢复后应当重新启用");
 
@@ -188,7 +188,7 @@ fn open_with_toggle_removes_and_restores_with_backup() {
         .expect("应当扫描到刚写入的候补程序");
     assert_eq!(entry.command.as_deref(), Some("notepad.exe"));
 
-    registry::set_enabled(&entry, false).expect("隐藏失败");
+    registry::set_enabled(&entry, false, registry::Strategy::Traditional).expect("隐藏失败");
     assert!(
         list.get_value::<String, _>("a").is_err(),
         "隐藏后注册表值应被移除"
@@ -199,7 +199,7 @@ fn open_with_toggle_removes_and_restores_with_backup() {
         .expect("隐藏项仍应出现在列表中");
     assert_eq!(hidden.id, entry.id);
 
-    registry::set_enabled(&hidden, true).expect("恢复失败");
+    registry::set_enabled(&hidden, true, registry::Strategy::Traditional).expect("恢复失败");
     assert_eq!(
         list.get_value::<String, _>("a").unwrap(),
         "notepad.exe",
@@ -214,5 +214,92 @@ fn open_with_toggle_removes_and_restores_with_backup() {
     let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(format!(
         "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}"
     ));
-    let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all("Software\\ContextMenuManager");
+    remove_test_backups(ext);
+}
+
+// 只清理本次自检扩展名产生的备份记录，避免误删用户真实的停用备份。
+fn remove_test_backups(ext: &str) {
+    let root = "Software\\ContextMenuManager\\Backups";
+    let Ok(backups) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(root, KEY_READ)
+    else {
+        return;
+    };
+    for name in backups.enum_keys().flatten() {
+        let is_test = backups
+            .open_subkey_with_flags(&name, KEY_READ)
+            .ok()
+            .and_then(|key| key.get_value::<String, _>("id").ok())
+            .is_some_and(|id| id.contains(ext));
+        if is_test {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(format!("{root}\\{name}"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "需要写注册表与备份文件，按需手动执行"]
+fn open_with_toggle_covers_related_registrations() {
+    let ext = format!(".pismoke{}r", std::process::id() % 100_000);
+    let exe = "ZPiSelfTestApp.exe";
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let file_exts =
+        format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}");
+    let list = hkcu
+        .create_subkey(format!("{file_exts}\\OpenWithList"))
+        .expect("创建 OpenWithList 失败")
+        .0;
+    list.set_value("a", &exe).unwrap();
+    let application = format!("Software\\Classes\\Applications\\{exe}");
+    let supported = hkcu
+        .create_subkey(format!("{application}\\SupportedTypes"))
+        .expect("创建 SupportedTypes 失败")
+        .0;
+    supported.set_value(ext.as_str(), &"").unwrap();
+    hkcu.create_subkey(&application)
+        .unwrap()
+        .0
+        .set_value("FriendlyAppName", &"PI 自检应用")
+        .unwrap();
+
+    for strategy in [registry::Strategy::Traditional, registry::Strategy::Backup] {
+        let entry = registry::scan_openwith(&ext)
+            .into_iter()
+            .find(|item| item.enabled && item.id.starts_with("OpenWith::List::"))
+            .expect("应当扫描到候补程序");
+        assert_eq!(entry.name, "PI 自检应用");
+        assert_eq!(entry.related.len(), 1, "SupportedTypes 登记应并入候补程序");
+
+        registry::set_enabled(&entry, false, strategy).expect("隐藏失败");
+        assert!(
+            list.get_value::<String, _>("a").is_err(),
+            "隐藏后 OpenWithList 的值应被移除"
+        );
+        assert!(
+            supported.get_value::<String, _>(ext.as_str()).is_err(),
+            "隐藏后 SupportedTypes 的值应被移除"
+        );
+        let hidden: Vec<_> = registry::scan_scope(Scope::OpenWith, Some(&ext))
+            .into_iter()
+            .filter(|item| !item.enabled)
+            .collect();
+        assert_eq!(hidden.len(), 1, "关联登记不应单独成行");
+        assert_eq!(hidden[0].id, entry.id);
+
+        registry::set_enabled(&hidden[0], true, strategy).expect("恢复失败");
+        assert_eq!(list.get_value::<String, _>("a").unwrap(), exe);
+        assert!(
+            supported.get_value::<String, _>(ext.as_str()).is_ok(),
+            "恢复后 SupportedTypes 的值应当回来"
+        );
+        assert!(
+            registry::scan_scope(Scope::OpenWith, Some(&ext))
+                .iter()
+                .all(|item| item.enabled),
+            "恢复后不应残留隐藏项"
+        );
+    }
+
+    let _ = hkcu.delete_subkey_all(&file_exts);
+    let _ = hkcu.delete_subkey_all(&application);
+    remove_test_backups(&ext);
 }

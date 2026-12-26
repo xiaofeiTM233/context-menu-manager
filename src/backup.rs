@@ -179,6 +179,15 @@ pub fn is_disabled(id: &str) -> bool {
     find(id).is_some()
 }
 
+// 打开方式条目的关联登记随主记录一起恢复，审核页只列主记录。
+pub fn pending_entries() -> Vec<BackupEntry> {
+    load()
+        .entries
+        .into_iter()
+        .filter(|entry| !entry.id.contains("::related::"))
+        .collect()
+}
+
 /// 写入或更新一条记录，并刷新时间戳。
 pub fn record(entry: BackupEntry) -> Result<()> {
     let mut file = load();

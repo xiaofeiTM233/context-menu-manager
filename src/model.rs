@@ -19,13 +19,13 @@ pub enum Scope {
 impl Scope {
     pub const MENU: [Scope; 11] = [
         Scope::File,
+        Scope::OpenWith,
         Scope::Folder,
         Scope::FolderBackground,
         Scope::DesktopBackground,
         Scope::Drive,
         Scope::New,
         Scope::SendTo,
-        Scope::OpenWith,
         Scope::WinX,
         Scope::Win11,
         Scope::Custom,
@@ -102,7 +102,6 @@ pub enum Source {
     System,
     ThirdParty,
     User,
-    #[allow(dead_code)]
     Packaged,
 }
 

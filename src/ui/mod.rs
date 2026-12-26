@@ -17,6 +17,20 @@ use gpui_kit::{
 use crate::model::{Layer, MenuEntry, Scope, Source, Variant};
 use crate::registry;
 
+// 「所有文件」对应注册表里的 `*` 类，与具体扩展名一样作为类型选择值。
+const GLOBAL_CLASS: &str = "*";
+
+fn global_variant() -> Variant {
+    Variant {
+        ext: GLOBAL_CLASS.to_string(),
+        label: "所有文件".to_string(),
+        progid: String::new(),
+        perceived: String::new(),
+        category: "",
+        count: 0,
+    }
+}
+
 // 设计令牌取自原型 styles/tokens.css 的明色主题，数值保持一一对应。
 
 fn mica() -> Rgba {
@@ -143,6 +157,8 @@ struct PendingToggle {
     name: String,
     enabled: bool,
     count: usize,
+    // 改写前需要临时取得登记位置的所有权
+    ownership: bool,
 }
 
 #[derive(Clone)]
@@ -202,7 +218,6 @@ pub struct RootView {
     picker_open: bool,
     pending: Option<PendingToggle>,
     format_counts: HashMap<String, usize>,
-    global_count: usize,
     app_icon: std::sync::Arc<Image>,
     rows: Vec<Row>,
     picker_rows: Vec<Option<Variant>>,
@@ -251,7 +266,10 @@ impl RootView {
             |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
-                    let first = this.picker_rows.iter().skip(1).find_map(|row| row.clone());
+                    let first =
+                        this.picker_rows.iter().skip(1).find_map(|row| {
+                            row.clone().filter(|variant| variant.ext != GLOBAL_CLASS)
+                        });
                     if let Some(variant) = first {
                         this.variant = Some(variant.ext);
                         this.picker_open = false;
@@ -274,7 +292,10 @@ impl RootView {
         for variant in &variants {
             format_counts.insert(variant.ext.clone(), registry::count_format(&variant.ext));
         }
-        let global_count = registry::scan_scope(Scope::File, None).len();
+        format_counts.insert(
+            GLOBAL_CLASS.to_string(),
+            registry::scan_scope(Scope::File, None).len(),
+        );
 
         let debug_scope = std::env::var("CM_DEBUG_SCOPE").ok();
         let start_scope = match debug_scope.as_deref() {
@@ -309,7 +330,6 @@ impl RootView {
             picker_open: std::env::var_os("CM_DEBUG_PICKER").is_some(),
             pending: None,
             format_counts,
-            global_count,
             app_icon: std::sync::Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../../assets/icon-256.png").to_vec(),
@@ -343,7 +363,11 @@ impl RootView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.items = registry::scan_scope(self.scope, self.variant.as_deref());
+        self.items = match self.variant.as_deref() {
+            Some(GLOBAL_CLASS) => registry::scan_scope(self.scope, None),
+            None if self.scope == Scope::File => registry::scan_file_all(),
+            ext => registry::scan_scope(self.scope, ext),
+        };
         if let Some(selected) = &self.selected {
             if !self.items.iter().any(|item| &item.id == selected) {
                 self.selected = None;
@@ -361,11 +385,10 @@ impl RootView {
                 self.filter = Filter::All;
                 self.selected = None;
                 if scope.has_types() {
-                    // 进入场景默认停在「所有文件」，不替用户预选第一个格式。
-                    let keep = self
-                        .variant
-                        .as_deref()
-                        .is_some_and(|ext| self.variants.iter().any(|v| v.ext == ext));
+                    // 进入场景默认停在「所有类型」，不替用户预选第一个格式。
+                    let keep = self.variant.as_deref().is_some_and(|ext| {
+                        ext == GLOBAL_CLASS || self.variants.iter().any(|v| v.ext == ext)
+                    });
                     if !keep {
                         self.variant = None;
                     }
@@ -388,12 +411,15 @@ impl RootView {
             cx.notify();
             return;
         }
-        if !item.related.is_empty() {
+        // 需要取得所有权的改写会影响登记位置的权限，必须先确认
+        let ownership = registry::needs_ownership(&item);
+        if !item.related.is_empty() || ownership {
             self.pending = Some(PendingToggle {
                 id: item.id.clone(),
                 name: item.name.clone(),
                 enabled: !item.enabled,
                 count: item.related.len() + 1,
+                ownership,
             });
             cx.notify();
             return;
@@ -456,6 +482,8 @@ impl RootView {
             .visible_items()
             .into_iter()
             .filter(|item| !item.locked && item.enabled != enabled)
+            // 需要取得所有权的条目只在单独操作并确认后改写
+            .filter(|item| !registry::needs_ownership(item))
             .collect();
         if targets.is_empty() {
             self.toast = Some("当前没有需要切换的条目".to_string());
@@ -572,19 +600,11 @@ impl RootView {
 
     // 「全部」在文件页是全局项，在打开方式页是跨格式汇总，文案与数量都要区分。
     fn all_label(&self) -> &'static str {
-        if self.scope == Scope::OpenWith {
-            "所有类型"
-        } else {
-            "所有文件"
-        }
+        "所有类型"
     }
 
     fn all_meta(&self) -> String {
-        if self.scope == Scope::OpenWith {
-            format!("{} 种格式", self.variants.len())
-        } else {
-            format!("{} 项", self.global_count)
-        }
+        format!("{} 种", self.variants.len())
     }
 
     fn current_variant(&self) -> Option<Variant> {
@@ -595,6 +615,32 @@ impl RootView {
 
 fn text(content: impl Into<SharedString>) -> Div {
     div().child(content.into())
+}
+
+// 权限表的一行：账户列占满剩余宽度并截断，权限列保持完整，表头行带底部分隔线。
+fn permission_row(account: &str, access: &str, header: bool) -> AnyElement {
+    let color = if header { text_3() } else { text_1() };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(20.))
+        .when(header, |el| el.border_b_1().border_color(stroke()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(color)
+                .child(account.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(color)
+                .child(access.to_string()),
+        )
+        .into_any_element()
 }
 
 // 副标题里的程序名：优先取启动命令的可执行文件名，取不到再退回来源类别。
@@ -880,9 +926,10 @@ impl Render for RootView {
                         pending.name.clone(),
                         pending.enabled,
                         pending.count,
+                        pending.ownership,
                     )
                 }),
-                |el, (id, name, enabled, count)| {
+                |el, (id, name, enabled, count, ownership)| {
                     el.child(
                         div()
                             .id("confirm-mask")
@@ -906,15 +953,26 @@ impl Render for RootView {
                                     .border_color(stroke())
                                     .shadow_lg()
                                     .child(
-                                        text("批量操作")
-                                            .text_size(px(15.))
+                                        text(if ownership {
+                                            "需要取得所有权"
+                                        } else {
+                                            "批量操作"
+                                        })
+                                        .text_size(px(15.))
                                             .font_weight(FontWeight::SEMIBOLD),
                                     )
                                     .child(
-                                        text(format!(
-                                            "将在 {count} 个扩展名下{}「{name}」，确定吗？",
-                                            if enabled { "启用" } else { "禁用" }
-                                        ))
+                                        text(if ownership {
+                                            format!(
+                                                "「{name}」的登记位置当前账户只有读取权限，将临时取得所有权以{}，完成后恢复原有权限。该登记由系统维护，Windows 以后可能重新写入。确定吗？",
+                                                if enabled { "启用" } else { "禁用" }
+                                            )
+                                        } else {
+                                            format!(
+                                                "将在 {count} 个扩展名下{}「{name}」，确定吗？",
+                                                if enabled { "启用" } else { "禁用" }
+                                            )
+                                        })
                                         .text_size(px(12.5))
                                         .text_color(text_2()),
                                     )
@@ -1020,7 +1078,7 @@ impl RootView {
 
         for page in [Page::Enhance, Page::Rules, Page::Review] {
             let badge = if page == Page::Review {
-                Some(crate::backup::load().entries.len())
+                Some(crate::backup::pending_entries().len())
             } else {
                 None
             };
@@ -1296,6 +1354,13 @@ impl RootView {
                                 let count = registry::count_scope(scope);
                                 this.counts.insert(scope, count);
                             }
+                            for variant in &this.variants {
+                                let count = registry::count_format(&variant.ext);
+                                this.format_counts.insert(variant.ext.clone(), count);
+                            }
+                            let count = registry::scan_scope(Scope::File, None).len();
+                            this.format_counts.insert(GLOBAL_CLASS.to_string(), count);
+                            registry::clear_permission_cache();
                             this.reload(cx);
                             this.toast = Some("已重新扫描注册表".to_string());
                             cx.notify();
@@ -1427,12 +1492,24 @@ impl RootView {
     }
 
     fn type_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self
-            .current_variant()
-            .map(|v| format!("{} {}", v.ext, v.label))
-            .unwrap_or_else(|| self.all_label().to_string());
+        // 「所有文件」只看全局 * 层，数量按登记项计，其余选项显示格式总数
+        let global = self.variant.as_deref() == Some(GLOBAL_CLASS);
+        let current = if global {
+            "所有文件".to_string()
+        } else {
+            self.current_variant()
+                .map(|v| format!("{} {}", v.ext, v.label))
+                .unwrap_or_else(|| self.all_label().to_string())
+        };
         let formats = self.variants.len();
-        let meta = format!("{formats} 种");
+        let meta = if global {
+            format!(
+                "{} 项",
+                self.format_counts.get(GLOBAL_CLASS).copied().unwrap_or(0)
+            )
+        } else {
+            format!("{formats} 种")
+        };
         let open = self.picker_open;
 
         let trigger = div()
@@ -1450,8 +1527,15 @@ impl RootView {
             .bg(layer_strong())
             .cursor_pointer()
             .hover(|s| s.bg(hover()))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.picker_open = !this.picker_open;
+                if this.picker_open {
+                    // 打开即清空上次的筛选并聚焦搜索框，直接输入即可按类型过滤
+                    this.picker_query.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                        input.focus(window, cx);
+                    });
+                }
                 cx.notify();
             }))
             .child(Icon::new(IconName::File).size(px(15.)).text_color(text_2()))
@@ -1538,6 +1622,9 @@ impl RootView {
             .to_lowercase();
 
         let mut rows: Vec<Option<Variant>> = vec![None];
+        if self.scope == Scope::File {
+            rows.push(Some(global_variant()));
+        }
         for variant in self.variants.iter() {
             let matched = needle.is_empty()
                 || variant.ext.to_lowercase().contains(&needle)
@@ -1961,10 +2048,7 @@ impl RootView {
     }
 
     fn empty_state(&self) -> AnyElement {
-        let needs_variant = self.scope.has_types() && self.variant.is_none();
-        let title = if needs_variant {
-            "请选择文件类型"
-        } else if self.scope == Scope::Custom {
+        let title = if self.scope == Scope::Custom {
             "还没有自定义项"
         } else {
             "没有找到匹配的菜单项"
@@ -2249,6 +2333,8 @@ impl RootView {
                             .border_color(stroke())
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .child(
@@ -2256,15 +2342,17 @@ impl RootView {
                                             .text_size(px(13.))
                                             .text_color(text_1()),
                                     )
-                                    .child(
-                                        text(if item.locked {
-                                            "受保护项，本版本只读"
+                                    .child({
+                                        // 打开方式改写的是登记值而非 LegacyDisable，只读项的原因在备注与权限信息里
+                                        let hint = if item.locked {
+                                            "只读项，原因见权限信息与备注"
+                                        } else if self.scope == Scope::OpenWith {
+                                            "移除或写回对应的登记值"
                                         } else {
                                             "写入或移除 LegacyDisable"
-                                        })
-                                        .text_size(px(11.))
-                                        .text_color(text_3()),
-                                    ),
+                                        };
+                                        text(hint).text_size(px(11.)).text_color(text_3())
+                                    }),
                             )
                             .child({
                                 let id = item.id.clone();
@@ -2287,93 +2375,116 @@ impl RootView {
                                     }))
                                     .child(div().size(px(14.)).rounded(px(7.)).bg(rgba(0xFFFFFFFF)))
                             }),
-                    )
-                    .child(self.detail_field("登记位置", &item.location.display()));
+                    );
 
+                // 主操作独占一行占满宽度，次要操作小一号排在下一行
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child({
+                            // 后面的字段还要用到 item，闭包只拿 id 的副本
+                            let id = item.id.clone();
+                            button(
+                                "toggle-item",
+                                if item.enabled {
+                                    "禁用此项"
+                                } else {
+                                    "启用此项"
+                                },
+                                if item.enabled {
+                                    IconName::CircleX
+                                } else {
+                                    IconName::CircleCheck
+                                },
+                                ButtonKind::Outline,
+                                cx.listener(move |this, _, _, cx| this.toggle(&id, cx)),
+                            )
+                            .w_full()
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(item.scope == Scope::Custom, |el| {
+                                    let remove_path = match &item.location {
+                                        crate::model::Location::Registry { path, .. } => {
+                                            path.clone()
+                                        }
+                                        crate::model::Location::File(path) => {
+                                            path.display().to_string()
+                                        }
+                                    };
+                                    el.child(button(
+                                        "remove-custom",
+                                        "移除",
+                                        IconName::X,
+                                        ButtonKind::Subtle,
+                                        cx.listener(move |this, _, _, cx| {
+                                            match registry::delete_registry_key(false, &remove_path)
+                                            {
+                                                Ok(()) => {
+                                                    this.toast = Some("已移除自定义项".to_string());
+                                                    this.selected = None;
+                                                    this.reload(cx);
+                                                }
+                                                Err(err) => {
+                                                    this.toast = Some(format!("移除失败：{err}"));
+                                                    cx.notify();
+                                                }
+                                            }
+                                        }),
+                                    ))
+                                })
+                                .child({
+                                    let location = item.location.clone();
+                                    button(
+                                        "open-item-location",
+                                        "打开位置",
+                                        IconName::ExternalLink,
+                                        ButtonKind::Subtle,
+                                        cx.listener(move |this, _, _, cx| {
+                                            match registry::reveal_location(&location) {
+                                                Ok(()) => {}
+                                                Err(err) => {
+                                                    this.toast = Some(format!("打开失败：{err}"));
+                                                    cx.notify();
+                                                }
+                                            }
+                                        }),
+                                    )
+                                })
+                                .child({
+                                    let path = item.location.display();
+                                    button(
+                                        "copy-path",
+                                        "复制路径",
+                                        IconName::Copy,
+                                        ButtonKind::Subtle,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                path.clone(),
+                                            ));
+                                            this.toast = Some("路径已复制".to_string());
+                                            cx.notify();
+                                        }),
+                                    )
+                                }),
+                        ),
+                );
+
+                panel = panel.child(self.detail_field("登记位置", &item.location.display()));
                 if let Some(command) = item.command.clone() {
                     panel = panel.child(self.detail_field("启动命令", &command));
                 }
                 if let Some(note) = item.note.clone() {
                     panel = panel.child(self.detail_field("备注", &note));
                 }
-
-                panel = panel.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(button(
-                            "toggle-item",
-                            if item.enabled {
-                                "禁用此项"
-                            } else {
-                                "启用此项"
-                            },
-                            if item.enabled {
-                                IconName::CircleX
-                            } else {
-                                IconName::CircleCheck
-                            },
-                            ButtonKind::Outline,
-                            cx.listener(move |this, _, _, cx| this.toggle(&item.id, cx)),
-                        ))
-                        .when(item.scope == Scope::Custom, |el| {
-                            let remove_path = match &item.location {
-                                crate::model::Location::Registry { path, .. } => path.clone(),
-                                crate::model::Location::File(path) => path.display().to_string(),
-                            };
-                            el.child(button(
-                                "remove-custom",
-                                "移除",
-                                IconName::X,
-                                ButtonKind::Subtle,
-                                cx.listener(move |this, _, _, cx| {
-                                    match registry::delete_registry_key(false, &remove_path) {
-                                        Ok(()) => {
-                                            this.toast = Some("已移除自定义项".to_string());
-                                            this.selected = None;
-                                            this.reload(cx);
-                                        }
-                                        Err(err) => {
-                                            this.toast = Some(format!("移除失败：{err}"));
-                                            cx.notify();
-                                        }
-                                    }
-                                }),
-                            ))
-                        })
-                        .child({
-                            let location = item.location.clone();
-                            button(
-                                "open-item-location",
-                                "打开位置",
-                                IconName::ExternalLink,
-                                ButtonKind::Subtle,
-                                cx.listener(move |this, _, _, cx| match registry::reveal_location(
-                                    &location,
-                                ) {
-                                    Ok(()) => {}
-                                    Err(err) => {
-                                        this.toast = Some(format!("打开失败：{err}"));
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                        })
-                        .child({
-                            let path = item.location.display();
-                            button(
-                                "copy-path",
-                                "复制路径",
-                                IconName::Copy,
-                                ButtonKind::Subtle,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                                    this.toast = Some("路径已复制".to_string());
-                                    cx.notify();
-                                }),
-                            )
-                        }),
-                );
+                if let Some(permissions) = registry::entry_permissions(&item) {
+                    panel = panel.child(self.permission_table(&permissions));
+                }
             }
         }
 
@@ -2390,6 +2501,68 @@ impl RootView {
             .border_color(stroke())
             .shadow_sm()
             .child(panel)
+            .into_any_element()
+    }
+
+    // 权限信息按账户逐行列出，账户名与长 SID 截断显示，避免撑破面板。
+    fn permission_table(&self, locations: &[registry::KeyPermissions]) -> AnyElement {
+        let mut body = div().flex().flex_col().gap(px(8.));
+        for location in locations {
+            let mut rows = div().flex().flex_col();
+            rows = rows.child(permission_row("账户", "权限", true));
+            for entry in &location.entries {
+                let access = format!(
+                    "{}{}",
+                    if entry.allowed { "允许 " } else { "拒绝 " },
+                    entry.access
+                );
+                rows = rows.child(permission_row(&entry.account, &access, false));
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(text_1())
+                                    .child(location.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(text_3())
+                                    .child(location.conclusion),
+                            ),
+                    )
+                    .child(rows),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(text("权限信息").text_size(px(10.5)).text_color(text_3()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(9.))
+                    .py(px(7.))
+                    .rounded(px(4.))
+                    .bg(layer_strong())
+                    .border_1()
+                    .border_color(stroke())
+                    .text_size(px(11.))
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -2420,7 +2593,7 @@ impl RootView {
 
     // 待审核：列出备份文件里尚未恢复的条目，可逐条恢复或丢弃。
     fn review_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let entries = crate::backup::load().entries;
+        let entries = crate::backup::pending_entries();
         let mut list = div()
             .id("review-list")
             .flex_1()
