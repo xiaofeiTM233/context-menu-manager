@@ -37,10 +37,10 @@ pub fn load(spec: Option<&str>) -> Option<Arc<Image>> {
 }
 
 fn split_spec(spec: &str) -> (String, i32) {
-    if let Some((path, index)) = spec.rsplit_once(',') {
-        if let Ok(index) = index.trim().parse::<i32>() {
-            return (path.trim().trim_matches('"').to_string(), index);
-        }
+    if let Some((path, index)) = spec.rsplit_once(',')
+        && let Ok(index) = index.trim().parse::<i32>()
+    {
+        return (path.trim().trim_matches('"').to_string(), index);
     }
     (spec.trim().trim_matches('"').to_string(), 0)
 }
@@ -81,12 +81,12 @@ fn resolve_exe(name: &str) -> Option<String> {
             RegKey::predef(HKEY_CURRENT_USER)
         };
         let path = format!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}");
-        if let Ok(entry) = key.open_subkey_with_flags(&path, KEY_READ) {
-            if let Ok(value) = entry.get_value::<String, _>("") {
-                let value = value.trim_matches('"').to_string();
-                if std::path::Path::new(&value).exists() {
-                    return Some(value);
-                }
+        if let Ok(entry) = key.open_subkey_with_flags(&path, KEY_READ)
+            && let Ok(value) = entry.get_value::<String, _>("")
+        {
+            let value = value.trim_matches('"').to_string();
+            if std::path::Path::new(&value).exists() {
+                return Some(value);
             }
         }
     }
@@ -112,10 +112,10 @@ fn extract(spec: &str) -> Option<Arc<Image>> {
             path = path[..end + 4].trim_matches('"').to_string();
         }
     }
-    if !std::path::Path::new(&path).exists() {
-        if let Some(resolved) = resolve_exe(&path) {
-            path = resolved;
-        }
+    if !std::path::Path::new(&path).exists()
+        && let Some(resolved) = resolve_exe(&path)
+    {
+        path = resolved;
     }
     if !std::path::Path::new(&path).exists() {
         return None;

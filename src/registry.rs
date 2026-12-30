@@ -45,15 +45,15 @@ fn has_value(key: &RegKey, name: &str) -> bool {
 
 /// `@shell32.dll,-8506` 这类资源引用无法在无 Win32 间接字符串加载时解析，退化为键名。
 fn display_name(key: &RegKey, key_name: &str) -> String {
-    if let Some(verb) = read_string(key, "MUIVerb") {
-        if !verb.starts_with('@') {
-            return verb;
-        }
+    if let Some(verb) = read_string(key, "MUIVerb")
+        && !verb.starts_with('@')
+    {
+        return verb;
     }
-    if let Some(default) = read_string(key, "") {
-        if !default.starts_with('@') {
-            return default;
-        }
+    if let Some(default) = read_string(key, "")
+        && !default.starts_with('@')
+    {
+        return default;
     }
     humanize(key_name)
 }
@@ -217,10 +217,10 @@ fn read_shellex(machine: bool, base_path: &str, scope: Scope, layer: &Layer) -> 
 fn perceived_of(ext: &str) -> String {
     let path = format!("{CLASSES}\\{ext}");
     for machine in [false, true] {
-        if let Some(key) = open_read(machine, &path) {
-            if let Some(p) = read_string(&key, "PerceivedType") {
-                return p;
-            }
+        if let Some(key) = open_read(machine, &path)
+            && let Some(p) = read_string(&key, "PerceivedType")
+        {
+            return p;
         }
     }
     String::new()
@@ -229,10 +229,10 @@ fn perceived_of(ext: &str) -> String {
 fn progid_of(ext: &str) -> String {
     let path = format!("{CLASSES}\\{ext}");
     for machine in [false, true] {
-        if let Some(key) = open_read(machine, &path) {
-            if let Some(p) = read_string(&key, "") {
-                return p;
-            }
+        if let Some(key) = open_read(machine, &path)
+            && let Some(p) = read_string(&key, "")
+        {
+            return p;
         }
     }
     String::new()
@@ -560,10 +560,8 @@ fn backup_hidden_entries(scope: Scope, ext: Option<&str>, every_type: bool) -> V
                         continue;
                     }
                 }
-                None if !every_type => {
-                    if !record.path.contains("\\*\\") {
-                        continue;
-                    }
+                None if !every_type && !record.path.contains("\\*\\") => {
+                    continue;
                 }
                 None => {}
             }
@@ -671,7 +669,7 @@ fn layer_from_backup(scope: Scope, record: &crate::backup::BackupEntry) -> Layer
     }
     if scope == Scope::OpenWith {
         let ext = parts.get(2).copied().unwrap_or_default();
-        return open_with_layer(&ext, &record.path);
+        return open_with_layer(ext, &record.path);
     }
     match scope {
         Scope::Win11 => Layer::Section {
@@ -739,7 +737,7 @@ fn scan_shortcut_dir(dir: Option<PathBuf>, scope: Scope) -> Vec<MenuEntry> {
             note: None,
         });
     }
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.sort_by_key(|a| a.name.to_lowercase());
     items
 }
 
@@ -917,18 +915,18 @@ impl OpenWithIndex {
             };
             let friendly = read_string(&app, "FriendlyAppName");
             // 标记 NoOpenWith 的程序不再按 SupportedTypes 列出，资源管理器同样跳过它
-            if !has_value(&app, "NoOpenWith") {
-                if let Ok(types) = app.open_subkey_with_flags("SupportedTypes", KEY_READ) {
-                    for (ext, _) in types.enum_values().flatten() {
-                        self.supported
-                            .entry(ext.to_ascii_lowercase())
-                            .or_default()
-                            .push(SupportedApp {
-                                machine,
-                                exe: exe.clone(),
-                                friendly: friendly.clone(),
-                            });
-                    }
+            if !has_value(&app, "NoOpenWith")
+                && let Ok(types) = app.open_subkey_with_flags("SupportedTypes", KEY_READ)
+            {
+                for (ext, _) in types.enum_values().flatten() {
+                    self.supported
+                        .entry(ext.to_ascii_lowercase())
+                        .or_default()
+                        .push(SupportedApp {
+                            machine,
+                            exe: exe.clone(),
+                            friendly: friendly.clone(),
+                        });
                 }
             }
             let Ok(caps) = app.open_subkey_with_flags("Capabilities", KEY_READ) else {
@@ -1400,7 +1398,7 @@ fn enable_privilege(name: &str) -> Result<()> {
         }
         let mut luid = LUID::default();
         let found = LookupPrivilegeValueW(std::ptr::null(), wide.as_ptr(), &mut luid) != 0;
-        let mut state = TOKEN_PRIVILEGES {
+        let state = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
             Privileges: [LUID_AND_ATTRIBUTES {
                 Luid: luid,
@@ -1411,7 +1409,7 @@ fn enable_privilege(name: &str) -> Result<()> {
             AdjustTokenPrivileges(
                 token,
                 0,
-                &mut state,
+                &state,
                 0,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -1470,8 +1468,11 @@ fn descriptor_ptr(descriptor: &mut SECURITY_DESCRIPTOR) -> PSECURITY_DESCRIPTOR 
     descriptor as *mut SECURITY_DESCRIPTOR as PSECURITY_DESCRIPTOR
 }
 
+// 键为是否位于 HKLM 与键路径，值为该键的权限查询结果
+type PermissionCache = HashMap<(bool, String), Option<Vec<AccountPermission>>>;
+
 thread_local! {
-    static PERMISSIONS: std::cell::RefCell<HashMap<(bool, String), Option<Vec<AccountPermission>>>> =
+    static PERMISSIONS: std::cell::RefCell<PermissionCache> =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -1828,7 +1829,7 @@ const TREE_BACKUP: &str = "Software\\ContextMenuManager\\TreeBackups";
 // 读取一个注册表子树，供备份方式保存原始数据。
 pub fn dump_registry_tree(machine: bool, path: &str) -> Result<crate::backup::RegTree> {
     let key = open_read(machine, path).context("读取注册表键失败")?;
-    Ok(dump_node(&key)?)
+    dump_node(&key)
 }
 
 fn dump_node(key: &RegKey) -> Result<crate::backup::RegTree> {
@@ -1992,11 +1993,11 @@ const TREE_META: &str = "Software\\ContextMenuManager\\TreeBackupMeta";
 fn backup_tree(machine: bool, path: &str, id: &str, name: &str) -> Result<()> {
     let source = open_read(machine, path).context("读取待备份的注册表键失败")?;
     let store = hkcu()
-        .create_subkey(&format!("{TREE_BACKUP}\\{}", backup_key_name(id)))?
+        .create_subkey(format!("{TREE_BACKUP}\\{}", backup_key_name(id)))?
         .0;
     copy_tree(&source, &store)?;
     let meta = hkcu()
-        .create_subkey(&format!("{TREE_META}\\{}", backup_key_name(id)))?
+        .create_subkey(format!("{TREE_META}\\{}", backup_key_name(id)))?
         .0;
     meta.set_value("id", &id)?;
     meta.set_value("path", &path)?;
@@ -2537,14 +2538,11 @@ fn regedit_root_name() -> String {
     if let Some(key) = open_read(
         false,
         "Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Regedit",
-    ) {
-        if let Some(last) = read_string(&key, "LastKey") {
-            if let Some((prefix, _)) = last.split_once('\\') {
-                if !prefix.is_empty() {
-                    return prefix.to_string();
-                }
-            }
-        }
+    ) && let Some(last) = read_string(&key, "LastKey")
+        && let Some((prefix, _)) = last.split_once('\\')
+        && !prefix.is_empty()
+    {
+        return prefix.to_string();
     }
     "计算机".to_string()
 }
@@ -3162,10 +3160,10 @@ pub fn restore_backup_entry(id: &str) -> Result<()> {
             write_registry_value(machine, &record.path, &name, &value_type, &data)
         }
         crate::backup::Payload::File { path } => {
-            if let Some(stored) = backup_file_location(&record.id) {
-                if stored.exists() {
-                    return std::fs::rename(&stored, &path).context("恢复文件失败");
-                }
+            if let Some(stored) = backup_file_location(&record.id)
+                && stored.exists()
+            {
+                return std::fs::rename(&stored, &path).context("恢复文件失败");
             }
             std::fs::rename(format!("{path}.disabled"), &path).context("恢复文件失败")
         }

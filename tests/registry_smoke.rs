@@ -170,7 +170,7 @@ fn open_with_toggle_removes_and_restores_with_backup() {
     let ext = ext.as_str();
 
     let explorer = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(&format!(
+        .create_subkey(format!(
             "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}"
         ))
         .expect("创建测试扩展名失败")

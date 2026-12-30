@@ -164,7 +164,8 @@ struct PendingToggle {
 #[derive(Clone)]
 enum Row {
     Header { layer: Layer, count: usize },
-    Item(MenuEntry),
+    // MenuEntry 远大于 Header 变体，装箱后 Vec<Row> 的元素才不会按最大变体对齐而浪费空间
+    Item(Box<MenuEntry>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,6 +206,9 @@ impl Filter {
         }
     }
 }
+
+// 右键菜单各入口共用的点击回调，装箱后才能作为参数传给构造闭包
+type ContextMenuHandler = Box<dyn Fn(&mut RootView, &mut Context<RootView>)>;
 
 pub struct RootView {
     page: Page,
@@ -353,10 +357,10 @@ impl RootView {
             detail_visible: true,
             toast: None,
         };
-        if let Some(ext) = std::env::var("CM_DEBUG_EXT").ok() {
-            if view.variants.iter().any(|variant| variant.ext == ext) {
-                view.variant = Some(ext);
-            }
+        if let Ok(ext) = std::env::var("CM_DEBUG_EXT")
+            && view.variants.iter().any(|variant| variant.ext == ext)
+        {
+            view.variant = Some(ext);
         }
         view.reload(cx);
         view
@@ -368,10 +372,10 @@ impl RootView {
             None if self.scope == Scope::File => registry::scan_file_all(),
             ext => registry::scan_scope(self.scope, ext),
         };
-        if let Some(selected) = &self.selected {
-            if !self.items.iter().any(|item| &item.id == selected) {
-                self.selected = None;
-            }
+        if let Some(selected) = &self.selected
+            && !self.items.iter().any(|item| &item.id == selected)
+        {
+            self.selected = None;
         }
         cx.notify();
     }
@@ -443,25 +447,25 @@ impl RootView {
     // 只对当前筛选后可见的条目执行批量启停。
     // 当前场景在注册表 / 文件系统里的位置，供「打开注册表位置」使用。
     fn current_scope_location(&self) -> crate::model::Location {
-        if self.scope == Scope::OpenWith {
-            if let Some(ext) = self.variant.clone() {
-                return crate::model::Location::Registry {
-                    machine: false,
-                    path: format!(
-                        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithList"
-                    ),
-                };
-            }
+        if self.scope == Scope::OpenWith
+            && let Some(ext) = self.variant.clone()
+        {
+            return crate::model::Location::Registry {
+                machine: false,
+                path: format!(
+                    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithList"
+                ),
+            };
         }
-        if self.scope == Scope::SendTo {
-            if let Some(dir) = registry::sendto_dir() {
-                return crate::model::Location::File(dir);
-            }
+        if self.scope == Scope::SendTo
+            && let Some(dir) = registry::sendto_dir()
+        {
+            return crate::model::Location::File(dir);
         }
-        if self.scope == Scope::WinX {
-            if let Some(local) = dirs::data_local_dir() {
-                return crate::model::Location::File(local.join("Microsoft\\Windows\\WinX"));
-            }
+        if self.scope == Scope::WinX
+            && let Some(local) = dirs::data_local_dir()
+        {
+            return crate::model::Location::File(local.join("Microsoft\\Windows\\WinX"));
         }
         let root = self.scope.root_path();
         let (hive, rest) = match root.split_once('\\') {
@@ -1175,7 +1179,7 @@ impl RootView {
             .child(
                 text(page.label())
                     .text_size(px(13.5))
-                    .text_color(if active { text_1() } else { text_1() })
+                    .text_color(text_1())
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -1231,7 +1235,7 @@ impl RootView {
                     count: entries.len(),
                 });
             }
-            rows.extend(entries.into_iter().map(Row::Item));
+            rows.extend(entries.into_iter().map(|entry| Row::Item(Box::new(entry))));
         }
         self.rows = rows;
 
@@ -3560,9 +3564,7 @@ impl RootView {
             .filter(|item| self.multi.contains(&item.id) && item.enabled)
             .count();
 
-        let entry = |id: &'static str,
-                     label: String,
-                     handler: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
+        let entry = |id: &'static str, label: String, handler: ContextMenuHandler| {
             div()
                 .id(id)
                 .flex()
