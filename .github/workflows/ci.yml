@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 构建与测试
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 标签与 Cargo.toml 版本不一致时直接终止，避免发布产物的版本与标签脱节
+      - name: 校验标签版本
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          cargo_version="$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n 1)"
+          if [ "$tag_version" != "$cargo_version" ]; then
+            echo "::error::标签 ${GITHUB_REF_NAME} 与 Cargo.toml 中的版本 ${cargo_version} 不一致"
+            exit 1
+          fi
+
+      - name: 格式检查
+        run: cargo fmt --all --check
+
+      - name: 测试
+        run: cargo test
+
+      - name: 发布构建
+        run: cargo build --release
+
+      # 找不到产物时立即失败，避免空产物流入后续发布步骤
+      - uses: actions/upload-artifact@v7
+        with:
+          name: context-menu-manager-windows-x64
+          path: target/release/context-menu-manager.exe
+          if-no-files-found: error
+
+  release:
+    name: 发布
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: context-menu-manager-windows-x64
+          path: dist
+
+      # 先以草稿形式创建 Release，人工核对产物后再正式公开
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/context-menu-manager.exe
+          draft: true
+          generate_release_notes: true
