@@ -13,21 +13,41 @@ fn classes() -> RegKey {
     RegKey::predef(HKEY_CURRENT_USER)
 }
 
+// 全新系统上 HKCU 的 *\shell 并不存在，先记下缺失的父键，结束时按逆序清理
+fn missing_parents() -> Vec<&'static str> {
+    [SHELL_KEY, "Software\\Classes\\*"]
+        .into_iter()
+        .filter(|path| classes().open_subkey(path).is_err())
+        .collect()
+}
+
 fn create_test_item() {
     let shell = classes()
-        .open_subkey_with_flags(SHELL_KEY, KEY_ALL_ACCESS)
-        .expect("打开 *\\shell 失败");
+        .create_subkey(SHELL_KEY)
+        .expect("创建 *\\shell 失败")
+        .0;
     let key = shell.create_subkey(TEST_VERB).expect("创建自检项失败").0;
     key.set_value("MUIVerb", &"PI 自检项").unwrap();
     let command = key.create_subkey("command").expect("创建 command 失败").0;
     command.set_value("", &"notepad.exe \"%1\"").unwrap();
 }
 
-fn remove_test_item() {
-    let shell = classes()
-        .open_subkey_with_flags(SHELL_KEY, KEY_ALL_ACCESS)
-        .expect("打开 *\\shell 失败");
-    let _ = shell.delete_subkey_all(TEST_VERB);
+fn remove_test_item(missing: &[&'static str]) {
+    if let Ok(shell) = classes().open_subkey_with_flags(SHELL_KEY, KEY_ALL_ACCESS) {
+        let _ = shell.delete_subkey_all(TEST_VERB);
+    }
+    for path in missing {
+        let Ok(key) = classes().open_subkey(path) else {
+            continue;
+        };
+        // 父键只在仍为空时删除，避免误删测试期间其他程序写入的内容
+        let Ok(info) = key.query_info() else {
+            continue;
+        };
+        if info.sub_keys == 0 && info.values == 0 {
+            let _ = classes().delete_subkey(path);
+        }
+    }
 }
 
 fn find_test_item() -> Option<context_menu_manager::model::MenuEntry> {
@@ -38,6 +58,7 @@ fn find_test_item() -> Option<context_menu_manager::model::MenuEntry> {
 
 #[test]
 fn scan_finds_then_toggles_then_restores() {
+    let missing = missing_parents();
     create_test_item();
     let entry = find_test_item().expect("扫描未发现自检项");
     assert_eq!(entry.name, "PI 自检项");
@@ -57,7 +78,7 @@ fn scan_finds_then_toggles_then_restores() {
     let restored = find_test_item().expect("恢复后仍应被扫描到");
     assert!(restored.enabled, "恢复后应当重新启用");
 
-    remove_test_item();
+    remove_test_item(&missing);
     assert!(
         find_test_item().is_none(),
         "自检项应已从注册表移除，避免污染真实菜单"
